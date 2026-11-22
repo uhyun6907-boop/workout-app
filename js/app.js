@@ -13,7 +13,7 @@ function idb() {
 async function dbGet(k) { const d = await idb(); return new Promise((res, rej) => { const q = d.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
 async function dbSet(k, v) { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
 const KEYS = ['workouts', 'templates', 'customEx', 'bw', 'settings', 'active', 'sdsync'];
-const defaultSettings = () => ({ unit: 'kg', goal: 6, rest: 120, bwSrc: 'pm', name: '나', exUnit: {}, dash: ['Squat (Barbell)', 'Bench Press (Barbell)', 'Deadlift (Barbell)', 'Sumo Deadlift (Barbell)', 'Overhead Press (Barbell)'] });
+const defaultSettings = () => ({ unit: 'kg', goal: 6, rest: 120, bwSrc: 'pm', name: '나', big3Goal: 0, exUnit: {}, dash: ['Squat (Barbell)', 'Bench Press (Barbell)', 'Deadlift (Barbell)', 'Sumo Deadlift (Barbell)', 'Overhead Press (Barbell)'] });
 const S = { workouts: [], templates: [], customEx: [], bw: [], settings: defaultSettings(), active: null, sdsync: { token: '', last: 0, count: 0, err: '' } };
 const saveTimers = {};
 function save(k, now) {
@@ -22,10 +22,11 @@ function save(k, now) {
   if (now) return f();
   saveTimers[k] = setTimeout(f, 300);
 }
+const BIG3_GOAL_BEFORE_SETTING = 400;
 const hasDerivedKey = o => Object.keys(o).some(k => k.startsWith('_'));
 function withoutDerived(o) { return Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('_'))); }
 function normalizeLoaded() {
-  S.settings = { ...defaultSettings(), ...S.settings };
+  S.settings = { ...defaultSettings(), big3Goal: BIG3_GOAL_BEFORE_SETTING, ...S.settings };
   const hadDerived = S.workouts.some(w => hasDerivedKey(w) || w.exercises.some(hasDerivedKey));
   if (hadDerived) S.workouts = S.workouts.map(w => ({ ...withoutDerived(w), exercises: w.exercises.map(withoutDerived) }));
   return hadDerived;
@@ -300,11 +301,11 @@ function renderProfile(v) {
     <div style="margin-top:10px">${barChart(counts, labels, S.settings.goal, weeks.map((d, i) => `${dayKey(d)} 주 · ${counts[i]}일 운동`))}</div>
   </div>
   <div class="card">
-    <div class="between"><div><h3>체중</h3><div class="sub">${lastBw ? '최근 ' + fmtW(lastBw.kg) + ' · ' + fmtShort(pd(lastBw.date)) + ' ' + lastBw.date.slice(11, 16) : '기록 없음 · 설정에서 심플다이어트 연동'}</div></div>
+    <div class="between"><div><h3>체중</h3><div class="sub">${lastBw ? '최근 ' + fmtW(lastBw.kg) + ' · ' + fmtShort(pd(lastBw.date)) + ' ' + lastBw.date.slice(11, 16) : '기록 없음 · ＋ 버튼으로 직접 기록'}</div></div>
       <div class="row"><button class="pill" data-act="bw-list">목록</button><button class="pill" data-act="bw-add">＋</button></div></div>
     <div style="margin-top:10px">${lineChart(bwPts, { unit: S.settings.unit })}</div>${rangeBtns('bw')}<div class="muted tiny" style="margin-top:6px">${S.settings.bwSrc === 'pm' ? `오후 기록만 · 하루 중 가장 늦은 오후 값${bwSkipped ? ` · 오후 기록 없는 ${bwSkipped.toLocaleString('ko-KR')}일 제외` : ''}` : '하루 첫(아침) 기록 기준'}${S.sdsync.token ? ' · 심플다이어트 연동됨' : ''}</div>
   </div>
-  ${(() => { const t400 = big3Targets400(); return S.settings.dash.map(name => {
+  ${(() => { const targets = big3Targets(); return S.settings.dash.map(name => {
     const from = rangeFrom(name);
     const pts = prPoints(name, from);
     const all = dailyRm(name, 0);
@@ -313,8 +314,8 @@ function renderProfile(v) {
     const recent = all.filter(d => +d.date >= Date.now() - 92 * 864e5);
     const cur = recent.length ? recent.reduce((a, d) => d.rm > a.rm ? d : a) : lastD;
     const bestD = all.length ? all.reduce((a, d) => d.rm > a.rm ? d : a) : null;
-    const goal = t400 && t400.byName[name];
-    return `<div class="card"><div class="between" style="align-items:flex-start"><div><h3>${esc(name)}</h3><div class="sub">PR 진행 상황 (세션별 추정 1RM)${goal ? ` · <span style="color:var(--blue)">400 목표 ${nfmt(r05u(goal, name))}</span>` : ''}</div></div>
+    const goal = targets && targets.byName[name];
+    return `<div class="card"><div class="between" style="align-items:flex-start"><div><h3>${esc(name)}</h3><div class="sub">PR 진행 상황 (세션별 추정 1RM)${goal ? ` · <span style="color:var(--blue)">${nfmt(r05u(S.settings.big3Goal))} 목표 ${nfmt(r05u(goal, name))}</span>` : ''}</div></div>
       <button class="dots" data-act="ex-detail" data-name="${esc(name)}">•••</button></div>
       ${cur ? `<div style="margin-top:8px"><span class="muted small bold">현재 1RM 추정</span> <span style="font-size:26px;font-weight:800;color:var(--purple)">${fmtRm(cur.rm, name)}</span>
         <div class="muted tiny">${recent.length ? '최근 3개월 최고' : '마지막 기록'} · ${fmtShort(cur.date)}${bestD ? ` &nbsp;|&nbsp; 역대 최고 ${fmtRm(bestD.rm, name)} (${fmtShort(bestD.date)})` : ''}</div></div>` : ''}
@@ -338,14 +339,13 @@ function deadliftAt(at = Date.now()) {
   return su.cur > dl.cur ? su : dl;
 }
 function r05u(kg, ex) { return Math.round(toU(kg, ex) * 2) / 2; }
-/** Scale three positive numbers so they sum to exactly 400, each on a 0.5 grid. */
-function scaleThreeTo400(a, b, c) {
+/** Scale three positive numbers so they sum to exactly `total`, each on a 0.5 grid. */
+function scaleThreeTo(total, a, b, c) {
   const sum = a + b + c;
   if (!(sum > 0)) return null;
-  const raw = [a, b, c].map(x => (x / sum) * 400);
+  const raw = [a, b, c].map(x => (x / sum) * total);
   const out = raw.map(x => Math.round(x * 2) / 2);
-  let diff = Math.round((400 - (out[0] + out[1] + out[2])) * 2); // ± half-units
-  // nudge largest lifts first so the visual shape stays true
+  let diff = Math.round((total - (out[0] + out[1] + out[2])) * 2);
   const order = [0, 1, 2].sort((i, j) => out[j] - out[i]);
   for (let n = 0; diff !== 0 && n < 30; n++) {
     const i = order[n % 3];
@@ -354,9 +354,11 @@ function scaleThreeTo400(a, b, c) {
   }
   return out;
 }
-function big3Targets400() {
+function big3Targets() {
+  const goal = S.settings.big3Goal;
+  if (!(goal > 0)) return null;
   const sq = liftBest(SQUAT), bp = liftBest(BENCH), dead = deadliftAt();
-  const parts = scaleThreeTo400(sq.cur, bp.cur, dead.cur);
+  const parts = scaleThreeTo(goal, sq.cur, bp.cur, dead.cur);
   if (!parts) return null;
   return {
     squat: parts[0], bench: parts[1], dead: parts[2],
@@ -381,9 +383,10 @@ function big3ChartCard() {
   const from = rangeFrom('big3');
   const pts = all.filter(p => +p.x >= from);
   const last = all[all.length - 1];
-  return `<div class="card"><div class="between" style="align-items:flex-start"><div><h3>3대</h3><div class="sub">3대 합계 진행 (각 리프트 최근 3개월 최고 추정 1RM) · <span style="color:var(--blue)">목표 ${nfmt(r05u(400))}</span></div></div></div>
+  const goal = S.settings.big3Goal > 0 ? r05u(S.settings.big3Goal) : null;
+  return `<div class="card"><div class="between" style="align-items:flex-start"><div><h3>3대</h3><div class="sub">3대 합계 진행 (각 리프트 최근 3개월 최고 추정 1RM)${goal ? ` · <span style="color:var(--blue)">목표 ${nfmt(goal)}</span>` : ''}</div></div></div>
     <div style="margin-top:8px"><span class="muted small bold">현재 3대 합계</span> <span style="font-size:26px;font-weight:800;color:var(--purple)">${nfmt(last.y)} ${S.settings.unit}</span></div>
-    <div style="margin-top:6px">${lineChart(pts.length ? pts : all.slice(-1), { unit: S.settings.unit, round: 0.5, from: from || undefined, target: r05u(400) })}</div>${rangeBtns('big3')}</div>`;
+    <div style="margin-top:6px">${lineChart(pts.length ? pts : all.slice(-1), { unit: S.settings.unit, round: 0.5, from: from || undefined, target: goal })}</div>${rangeBtns('big3')}</div>`;
 }
 function big3Card() {
   const u = S.settings.unit;
@@ -391,14 +394,14 @@ function big3Card() {
   if (!sq.best && !bp.best && !dead.best) return '';
   const part = (lab, v) => `<span>${lab} <b>${v ? nfmt(r05u(v)) : '–'}</b></span>`;
   const tot = (a, b, c) => nfmt(r05u(a) + r05u(b) + r05u(c));
-  const t400 = big3Targets400();
-  const goalRow = t400 ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid #DDD3F3">
-      <div class="between" style="align-items:baseline"><div class="muted small bold">${nfmt(r05u(400))} ${esc(u)} 목표 <span class="tiny">(내 3대 비율)</span></div>
-        <span class="muted tiny">합 ${nfmt(r05u(t400.squat + t400.bench + t400.dead))}</span></div>
+  const t = big3Targets();
+  const goalRow = t ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid #DDD3F3">
+      <div class="between" style="align-items:baseline"><div class="muted small bold">${nfmt(r05u(S.settings.big3Goal))} ${esc(u)} 목표 <span class="tiny">(내 3대 비율)</span></div>
+        <span class="muted tiny">합 ${nfmt(r05u(t.squat + t.bench + t.dead))}</span></div>
       <div style="display:flex;gap:10px;margin-top:6px;font-size:14px;font-weight:700;color:#333;flex-wrap:wrap">
-        <span>스쿼트 <b style="color:var(--blue)">${nfmt(r05u(t400.squat))}</b></span>
-        <span>벤치 <b style="color:var(--blue)">${nfmt(r05u(t400.bench))}</b></span>
-        <span>${esc(t400.deadLabel)} <b style="color:var(--blue)">${nfmt(r05u(t400.dead))}</b></span>
+        <span>스쿼트 <b style="color:var(--blue)">${nfmt(r05u(t.squat))}</b></span>
+        <span>벤치 <b style="color:var(--blue)">${nfmt(r05u(t.bench))}</b></span>
+        <span>${esc(t.deadLabel)} <b style="color:var(--blue)">${nfmt(r05u(t.dead))}</b></span>
       </div>
       <div class="muted tiny" style="margin-top:4px">차트 파란 점선 = 이 목표 · 기기 기록으로 매번 다시 계산</div>
     </div>` : '';
@@ -1402,6 +1405,7 @@ function renderSettings(v) {
     <div class="list-row"><span>이름</span><input class="s-name" value="${esc(S.settings.name)}" style="border:0;text-align:right;outline:none;font-size:16px;width:50%"></div>
     <div class="list-row"><span>무게 단위</span><div class="seg"><button data-act="unit" data-v="kg" class="${S.settings.unit === 'kg' ? 'on' : ''}">kg</button><button data-act="unit" data-v="lb" class="${S.settings.unit === 'lb' ? 'on' : ''}">lb</button></div></div>
     <div class="list-row"><span>주간 목표 (운동한 날)</span><input class="s-goal" type="number" inputmode="numeric" value="${S.settings.goal}" style="width:70px;text-align:right;border:0;outline:none;font-size:16px"></div>
+    <div class="list-row"><span>3대 합계 목표 (kg)<div class="muted tiny">비우면 목표선 없음</div></span><input class="s-big3" type="number" inputmode="decimal" min="0" step="0.5" placeholder="없음" value="${S.settings.big3Goal > 0 ? S.settings.big3Goal : ''}" style="width:70px;text-align:right;border:0;outline:none;font-size:16px"></div>
     <div class="list-row"><span>기본 휴식 시간<div class="muted tiny">세트 체크하면 자동 시작 · 운동별 시간은 워크아웃 중 세트 아래 휴식 시간을 탭해서</div></span><button class="rest-chip" data-act="rest-default">⏱ ${fmtClock(S.settings.rest)}</button></div>
   </div>
   <div class="section-h">데이터</div>
@@ -1414,7 +1418,7 @@ function renderSettings(v) {
     <button class="btn light" data-act="tpl-auto" style="margin-bottom:8px">기록에서 템플릿 자동 생성</button>
     <button class="btn red" data-act="clear">모든 데이터 삭제</button>
   </div>
-  <div class="section-h">심플다이어트 체중</div>
+  <div class="section-h">체중 · 심플다이어트 연동 (선택)</div>
   <div class="card" id="sdCard">${sdCardHtml()}</div>
   <div class="section-h">앱</div>
   <div class="card"><button class="btn light" data-act="force-update">업데이트 확인 / 강제 새로고침</button>
@@ -1422,6 +1426,7 @@ function renderSettings(v) {
   <div class="muted tiny" style="text-align:center;margin:10px 0 30px">운동기록 v${window.APP_VERSION || '?'} · 오프라인 사용 가능</div>`;
   $('.s-name', v).addEventListener('change', e => { S.settings.name = e.target.value.trim() || '나'; save('settings'); });
   $('.s-goal', v).addEventListener('change', e => { S.settings.goal = Math.max(1, parseInt(e.target.value) || 6); save('settings'); });
+  $('.s-big3', v).addEventListener('change', e => { const g = Math.round(parseFloat(e.target.value) * 2) / 2; S.settings.big3Goal = g > 0 ? g : 0; e.target.value = S.settings.big3Goal || ''; save('settings'); });
   $('.f-csv', v).addEventListener('change', e => { importCsvFile(e.target.files[0]); e.target.value = ''; });
   $('.f-json', v).addEventListener('change', e => { importJsonFile(e.target.files[0]); e.target.value = ''; });
   bindSdCard(v);
@@ -1454,9 +1459,10 @@ async function importJsonFile(file) {
     const data = JSON.parse(await file.text());
     if (!data || !Array.isArray(data.workouts)) throw new Error('백업 파일이 아니에요');
     if (!confirm(`백업을 복원하면 현재 데이터가 바뀌어요. 워크아웃 ${data.workouts.length}개를 복원할까요?`)) return;
-    for (const k of KEYS) if (k in data && k !== 'active') S[k] = data[k];
+    const restored = KEYS.filter(k => k in data && k !== 'active' && k !== 'sdsync');
+    for (const k of restored) S[k] = data[k];
     normalizeLoaded();
-    for (const k of KEYS) if (k in data && k !== 'active') await save(k, true);
+    for (const k of restored) await save(k, true);
     derive(); render(); toast('복원 완료');
   } catch (e) { toast('복원 실패: ' + e.message, 4000); }
 }
@@ -1627,7 +1633,7 @@ function bindBannerOpen(ban) {
     const msg = up === 'manual' ? `최신 버전으로 새로고침됨 (v${V})` : (lastV && V > lastV) || (!lastV && S.workouts.length) || (up && up !== 'manual') ? `새 버전으로 업데이트됨 (v${V})` : '';
     if (msg) setTimeout(() => toast(msg, 3500), 400);
   } catch (e) {}
-  window.__app = { sdSync, S, D: () => D, importCsvText, derive, render, go, startWorkout, openActive, big3Targets400, scaleThreeTo400, liftBest, big3Series };
+  window.__app = { sdSync, S, D: () => D, importCsvText, derive, render, go, startWorkout, openActive, big3Targets, scaleThreeTo, liftBest, big3Series };
 })();
 
 let sdBusy = false;
@@ -1664,7 +1670,7 @@ function sdCardHtml() {
   <div class="muted tiny" style="margin-bottom:12px;line-height:1.5">${S.settings.bwSrc === 'pm' ? '심플다이어트의 오후 기록만 써요 (하루에 여러 개면 가장 늦은 값). 오후 기록이 없는 날은 빠져요.' : '하루 첫(아침) 기록을 써요.'}</div>
   <label class="btn light" style="margin-bottom:12px">심플다이어트 CSV 가져오기<input type="file" accept=".csv,text/csv,text/plain" class="f-sdcsv" hidden></label>
   <div class="bold" style="margin-bottom:4px">심플다이어트 연동 (읽기 전용 자동 동기화)</div>
-  <div class="muted tiny" style="line-height:1.5;margin-bottom:8px">심플다이어트가 동기화하는 GitHub 저장소 <b>uhyun6907-boop/sd-data</b>의 records.json을 읽어와요. 이 앱은 sd-data에 절대 쓰지 않아요.<br>심플다이어트에 넣은 토큰을 그대로 붙여넣어도 되고, <b>sd-data 저장소에 Contents 읽기(Read-only) 권한만 있는 fine-grained 토큰</b>이면 충분해요. 토큰은 이 기기에만 저장돼요 (백업 파일에도 안 들어가요).</div>
+  <div class="muted tiny" style="line-height:1.5;margin-bottom:8px">선택 사항이에요. 심플다이어트 앱을 이미 쓰는 사람만 필요해요. 체중은 프로필 체중 카드의 ＋ 버튼으로 직접 기록하면 돼요.<br>연동하면 심플다이어트의 체중 기록을 읽기만 해요. 이 앱은 원격 저장소에 절대 쓰지 않아요. 토큰은 이 기기에만 저장되고 백업 파일에도 안 들어가요.</div>
   ${z.token ? `<div class="list-row"><span>상태</span><span class="small" style="text-align:right">${z.err ? `<span style="color:var(--red)">${esc(z.err)}</span>` : last ? `✅ ${fmtShort(last)} ${pad(last.getHours())}:${pad(last.getMinutes())} · ${(z.count || 0).toLocaleString('ko-KR')}개` : '아직 동기화 안 함'}</span></div>
     ${z.lastMsg ? `<div class="muted tiny" style="margin:-4px 0 8px;text-align:right">${esc(z.lastMsg)}</div>` : ''}
     <button class="btn" data-sd="sync" style="margin-bottom:8px">${sdBusy ? '동기화 중…' : '지금 동기화'}</button>
