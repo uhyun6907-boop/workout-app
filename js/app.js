@@ -547,7 +547,6 @@ function templatesFromHistory() {
 
 /* ================= active workout ================= */
 let restTimer = null; // {end,total}
-let audioCtx = null;
 function startWorkout(from) {
   if (S.active) { if (!confirm('진행 중인 워크아웃이 있어요. 취소하고 새로 시작할까요?')) { openActive(); return; } }
   const exs = from ? from.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: '', r: '', pw: s.w || 0, pr: s.r || 0, type: s.type || 'n', done: false })) })) : [];
@@ -1199,40 +1198,10 @@ function stopRestForSet(ei, si) {
   restTimer = null;
   return true;
 }
-function unlockAudio() {
-  if (!audioCtx) {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const src = audioCtx.createBufferSource();
-    src.buffer = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
-    src.connect(audioCtx.destination); src.start();
-  }
-  if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
-}
-async function playChime() {
-  if (!audioCtx) return;
-  if (audioCtx.state !== 'running') await audioCtx.resume().catch(() => {});
-  const t = audioCtx.currentTime, out = audioCtx.createGain();
-  out.gain.value = .9; out.connect(audioCtx.destination);
-  for (const [ratio, level, decay] of [[1, .55, .9], [2, .25, .6], [2.76, .18, .4], [5.4, .08, .25]]) {
-    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-    o.type = 'sine'; o.frequency.value = 880 * ratio;
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(level, t + .005);
-    g.gain.exponentialRampToValueAtTime(level * .02, t + decay); g.gain.linearRampToValueAtTime(0, t + decay + .05);
-    o.connect(g); g.connect(out); o.start(t); o.stop(t + decay + .06);
-  }
-}
-let missedChimeEnd = 0;
-const CHIME_LATE_MS = 60000;
 function endRest() {
-  const end = restTimer.end; restTimer = null;
-  if (document.hidden) missedChimeEnd = end;
-  else if (Date.now() - end <= CHIME_LATE_MS) playChime();
+  restTimer = null;
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   toast('휴식 끝! 다음 세트 💪');
-}
-function playMissedChime() {
-  if (missedChimeEnd && Date.now() - missedChimeEnd <= CHIME_LATE_MS) playChime();
-  missedChimeEnd = 0;
 }
 function drawTimer() {
   const tb = $('#timerBar'); if (!tb) return;
@@ -1649,9 +1618,7 @@ function bindBannerOpen(ban) {
   go('profile');
   bindBannerOpen($('#activeBanner'));
   setInterval(tick, 500);
-  if (navigator.audioSession) navigator.audioSession.type = 'playback';
-  for (const ev of ['pointerdown', 'touchend']) document.addEventListener(ev, unlockAudio, { capture: true, passive: true });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); playMissedChime(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
   window.addEventListener('online', () => { if (S.sdsync.token) sdSync(false); });
   if (S.sdsync.token) sdSync(false);
   try {
