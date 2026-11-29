@@ -220,8 +220,8 @@ function lineChart(pts, opts = {}) {
   if (opts.target != null) ys.push(opts.target);
   let y0 = Math.min(...ys), y1 = Math.max(...ys); const padY = Math.max((y1 - y0) * 0.12, 1); y0 = Math.max(0, y0 - padY); y1 = y1 + padY;
   const X = x => L + (W - L - R) * (x - x0) / (x1 - x0), Y = v => T + (H - T - B) * (1 - (v - y0) / (y1 - y0));
-  const u0 = opts.unit || '';
-  const tp = pts.map(p => [+X(+p.x).toFixed(1), +Y(p.y).toFixed(1), `${dayKey(new Date(+p.x))} · ${numFmt(opts.round ? Math.round(p.y / opts.round) * opts.round : p.y)}${u0 === '렙' ? '렙' : u0 ? ' ' + u0 : ''}`]);
+  const u = opts.unit || '';
+  const tp = pts.map(p => [+X(+p.x).toFixed(1), +Y(p.y).toFixed(1), `${dayKey(new Date(+p.x))} · ${numFmt(opts.round ? Math.round(p.y / opts.round) * opts.round : p.y)}${u === '렙' ? '렙' : u ? ' ' + u : ''}`]);
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H}"${tipAttr(tp, [L, T, W - R, H - B])}>`;
   for (let i = 0; i <= 3; i++) { const yy = T + (H - T - B) * i / 3; s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#F0F0F0"/>`; }
   const span = x1 - x0, nl = 4;
@@ -230,7 +230,6 @@ function lineChart(pts, opts = {}) {
     const lab = span > 864e5 * 400 ? `${String(t.getFullYear()).slice(2)}.${t.getMonth() + 1}` : `${t.getMonth() + 1}월`;
     s += `<text x="${X(+t)}" y="${H - 6}" text-anchor="middle">${lab}</text>`;
   }
-  const u = opts.unit || '';
   s += `<text x="${W - R + 6}" y="${T + 4}">${Math.round(y1)} ${u}</text><text x="${W - R + 6}" y="${H - B}">${Math.round(y0)} ${u}</text>`;
   if (opts.ref != null) s += `<line x1="${L}" x2="${W - R}" y1="${Y(opts.ref)}" y2="${Y(opts.ref)}" stroke="var(--purple)" stroke-dasharray="4 4" opacity=".45"/><text x="${W - R + 6}" y="${Y(opts.ref) + 4}" style="fill:var(--purple)">${opts.round ? nfmt(Math.round(opts.ref / opts.round) * opts.round) : Math.round(opts.ref)}</text>`;
   if (opts.target != null) s += `<line x1="${L}" x2="${W - R}" y1="${Y(opts.target)}" y2="${Y(opts.target)}" stroke="var(--blue)" stroke-dasharray="5 4" stroke-width="1.4" opacity=".75"/><text x="${W - R + 6}" y="${Y(opts.target) + 4}" style="fill:var(--blue);font-weight:700">${opts.round ? nfmt(Math.round(opts.target / opts.round) * opts.round) : Math.round(opts.target)}</text>`;
@@ -539,11 +538,12 @@ function tplEditor(id, seed) {
     if (e.target.closest('.tdel') && confirm('이 템플릿을 삭제할까요?')) { S.templates = S.templates.filter(x => x.id !== t.id); save('templates'); closeAllModals(); render(); }
   });
 }
+function tplExercises(w) { return w.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: s.w, r: s.r, type: s.type })) })); }
 function templatesFromHistory() {
   const seen = new Set(S.templates.map(t => t.name)); let n = 0;
   for (const w of D.byStart) {
     if (seen.has(w.name)) continue; seen.add(w.name);
-    S.templates.push({ id: uid(), name: w.name, exercises: w.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: s.w, r: s.r, type: s.type })) })) }); n++;
+    S.templates.push({ id: uid(), name: w.name, exercises: tplExercises(w) }); n++;
   }
   save('templates'); return n;
 }
@@ -566,17 +566,11 @@ function openActive(opts = {}) {
   const el = document.createElement('div'); el.className = 'full'; el.id = 'activeSheet';
   $('#sheets').appendChild(el);
   drawActive();
-  if (!el._awBound) {
-    el._awBound = true;
-    el.addEventListener('click', activeClick);
-    el.addEventListener('input', activeInput);
-    bindSheetDrag(el);
-    bindSetSwipe(el);
-  }
+  el.addEventListener('click', activeClick);
+  el.addEventListener('input', activeInput);
+  bindSheetDrag(el);
+  bindSetSwipe(el);
   updateBanner();
-  // never leave a sideways translate on the sheet / body from a botched swipe
-  el.style.removeProperty('translate');
-  if (/translateX/.test(el.style.transform || '')) el.style.transform = (el.style.transform || '').replace(/translateX\([^)]*\)/g, '').trim();
   const H = window.innerHeight;
   const snapIn = (from) => {
     el.style.transition = 'none';
@@ -592,7 +586,6 @@ function openActive(opts = {}) {
 }
 // Swipe-down to minimize (iOS sheet style). Starts from handle/header, or from body only when scrolled to top.
 function bindSheetDrag(el) {
-  if (el._sheetDragBound) return; el._sheetDragBound = true;
   let drag = null;
   const pt = e => e.touches ? e.touches[0] : e;
   const canStart = (target) => {
@@ -682,9 +675,6 @@ function bindSetSwipe(root) {
     drag.mode = 'swipe';
     const f = front(drag.row); if (f) f.style.transition = 'none';
     drag.row.classList.add('swiping');
-    // never leave a stray translate on the sheet / exercise block
-    const sheet = document.getElementById('activeSheet');
-    if (sheet) { sheet.style.removeProperty('translate'); if (/translateX/.test(sheet.style.transform || '')) sheet.style.transform = sheet.style.transform.replace(/translateX\([^)]*\)/g, '').trim(); }
     // iOS: blur focused input so it stops cancelling the gesture
     try { if (document.activeElement && drag.row.contains(document.activeElement)) document.activeElement.blur(); } catch (err) {}
   };
@@ -730,11 +720,10 @@ function bindSetSwipe(root) {
     const f = front(row); if (!f) return;
     // tiny move on an input = leave focus/tap alone
     if (mode !== 'swipe') return;
-    const slide = rawDx != null ? rawDx : dx;
-    const dt = Math.max(1, Date.now() - t0), vel = Math.abs(slide) / dt;
+    const dt = Math.max(1, Date.now() - t0), vel = Math.abs(rawDx) / dt;
     f.style.transition = 'transform .22s cubic-bezier(.2,.85,.25,1)';
     const rowW = row.getBoundingClientRect().width;
-    if (!cancelled && (slide < -rowW * 0.5 || (slide < -ACTION * 1.15 && vel > 0.55))) {
+    if (!cancelled && (rawDx < -rowW * 0.5 || (rawDx < -ACTION * 1.15 && vel > 0.55))) {
       f.style.transform = `translateX(${-rowW}px)`;
       setTimeout(() => {
         if (row.dataset.ws) row.querySelector('.swipe-del')?.click();
@@ -834,7 +823,7 @@ function activeClick(e) {
   const rr = b.closest('[data-rei][data-rsi]');
   const ex = tr ? A.exercises[+tr.dataset.ei] : rr ? A.exercises[+rr.dataset.rei] : (b.dataset.ei != null ? A.exercises[+b.dataset.ei] : null);
   const si = tr ? +tr.dataset.si : rr ? +rr.dataset.rsi : -1;
-  if (a === 'restedit') { editRestInline(b, +rr.dataset.rei, si); return; }
+  if (a === 'restedit') { openNumpad({ mode: 'time', ei: +rr.dataset.rei, si, el: b }); return; }
   if (a === 'check') {
     const s = ex.sets[si];
     const ei = +tr.dataset.ei;
@@ -903,9 +892,6 @@ function pickRest(title, cur, cb) {
 }
 // keypad digits -> seconds: last two digits = seconds ("200"=2:00, "130"=1:30, "45"=0:45, "1000"=10:00, "90"=1:30)
 function digitsToSec(d) { d = String(d || '').replace(/\D/g, '').slice(-4); if (!d) return 0; const n = +d; return Math.floor(n / 100) * 60 + (n % 100); }
-function editRestInline(btn, ei, si) {
-  openNumpad({ mode: 'time', ei, si, el: btn });
-}
 function applyRest(ei, si, t, all) {
   const A = S.active, ex = A.exercises[ei];
   ex.sets.forEach((z, i) => { if (i === si || (all ? true : (i > si && !z.done))) z.rest = t; });
@@ -1177,7 +1163,7 @@ function onRpeClick(e) {
   save('active');
   $('#rpePop').classList.remove('on');
   // refresh tag without closing numPad
-  const keep = { ...numPad, fresh: numPad.fresh, text: numPad.text };
+  const keep = { ...numPad };
   drawActive();
   numPad = keep;
   highlightPadField();
@@ -1263,10 +1249,8 @@ function finishWorkout() {
 /* ================= exercises ================= */
 let exQuery = '', exBody = '', exCat = '';
 function allExercises() { return Object.values(D.exMap).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })); }
-function filteredEx() {
-  const q = exQuery.trim().toLowerCase();
-  return allExercises().filter(e => (!q || e.name.toLowerCase().includes(q)) && (!exBody || e.body === exBody) && (!exCat || e.cat === exCat));
-}
+function matchingEx(q, body, cat) { return allExercises().filter(e => (!q || e.name.toLowerCase().includes(q)) && (!body || e.body === body) && (!cat || e.cat === cat)); }
+function filteredEx() { return matchingEx(exQuery.trim().toLowerCase(), exBody, exCat); }
 function letterOf(n) { return /[A-Z]/i.test(n[0]) ? n[0].toUpperCase() : '#'; }
 function exListHtml(list, pickMode) {
   let html = '', last = '';
@@ -1381,7 +1365,7 @@ function pickExercise(cb, single) {
   <div class="plist"></div>`, { bottom: true, nested: true });
   const draw = () => {
     const q = $('.pq', m).value.trim().toLowerCase(), b = $('.f-body', m).value, c = $('.f-cat', m).value;
-    let list = allExercises().filter(e => (!q || e.name.toLowerCase().includes(q)) && (!b || e.body === b) && (!c || e.cat === c));
+    const list = matchingEx(q, b, c);
     if (!q) list.sort((x, y) => ((D.exHist[y.name] || []).length - (D.exHist[x.name] || []).length) || x.name.localeCompare(y.name));
     $('.plist', m).innerHTML = exListHtml(list.slice(0, 300), true);
     $$('.plist .ex-item', m).forEach(x => { if (sel.has(x.dataset.name)) x.style.background = 'var(--blue-l)'; });
@@ -1486,7 +1470,7 @@ function editWorkout(id) {
   m.addEventListener('input', e => { const i = e.target; if (i.dataset.f) { const ex = c.exercises[+i.dataset.ei], s = ex.sets[+i.dataset.si]; const v = parseFloat(i.value.replace(',', '.')) || 0; if (i.dataset.f === 'w') s.w = fromU(v, ex.name); else s.r = v; } });
   m.addEventListener('click', e => {
     const x = e.target.closest('[data-wx]'); if (x) { c.exercises.splice(+x.dataset.wx, 1); draw(); }
-    const y = e.target.closest('.swipe-del[data-ws], [data-ws].swipe-del'); if (y) { const [ei, si] = y.dataset.ws.split(':').map(Number); c.exercises[ei].sets.splice(si, 1); if (!c.exercises[ei].sets.length) c.exercises.splice(ei, 1); draw(); }
+    const y = e.target.closest('.swipe-del[data-ws]'); if (y) { const [ei, si] = y.dataset.ws.split(':').map(Number); c.exercises[ei].sets.splice(si, 1); if (!c.exercises[ei].sets.length) c.exercises.splice(ei, 1); draw(); }
     if (e.target.closest('.wes')) {
       c.name = $('.wen', m).value.trim() || c.name; const dv = $('.wed', m).value; if (dv) c.start = dv.length === 16 ? dv + ':00' : dv;
       c.duration = (parseInt($('.wem', m).value) || 0) * 60; c.note = $('.weno', m).value;
@@ -1542,7 +1526,7 @@ document.addEventListener('click', e => {
     case 'w-detail': workoutDetail(id); break;
     case 'w-menu': workoutMenu(id); break;
     case 'w-repeat': { const w = S.workouts.find(x => x.id === id); startWorkout(w); break; }
-    case 'w-totpl': { const w = S.workouts.find(x => x.id === id); tplEditor(null, { id: uid(), name: w.name, exercises: w.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: s.w, r: s.r, type: s.type })) })) }); break; }
+    case 'w-totpl': { const w = S.workouts.find(x => x.id === id); tplEditor(null, { id: uid(), name: w.name, exercises: tplExercises(w) }); break; }
     case 'w-del': if (confirm('이 워크아웃을 삭제할까요?')) { S.workouts = S.workouts.filter(x => x.id !== id); save('workouts', true); derive(); closeAllModals(); render(); toast('삭제됨'); } break;
     case 'w-edit': editWorkout(id); break;
     case 'start-empty': startWorkout(null); break;
@@ -1600,7 +1584,7 @@ function bindBannerOpen(ban) {
   }, { passive: false });
   const end = () => {
     if (!drag) return;
-    const { moved, el, dy, t0, y0 } = drag; drag = null;
+    const { moved, el, dy, t0 } = drag; drag = null;
     if (moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 80); }
     if (!moved || !el) return;
     const H = window.innerHeight, travel = H - dy, dt = Math.max(1, Date.now() - t0), vel = travel / dt;
