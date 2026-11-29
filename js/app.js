@@ -584,6 +584,12 @@ function openActive(opts = {}) {
   if (opts.fromY != null) snapIn(opts.fromY);
   else if (opts.animate !== false) snapIn(H);
 }
+function resumeActive() {
+  openActive({ animate: false });
+  const next = S.active.exercises.flatMap((e, ei) => e.sets.map((s, si) => ({ s, ei, si }))).find(x => !x.s.done);
+  const row = next && $(`#activeSheet .swipe-row[data-ei="${next.ei}"][data-si="${next.si}"]`);
+  if (row) row.scrollIntoView({ block: 'center' });
+}
 // Swipe-down to minimize (iOS sheet style). Starts from handle/header, or from body only when scrolled to top.
 function bindSheetDrag(el) {
   let drag = null;
@@ -961,6 +967,8 @@ function ensureNumpad() {
     const row = inp && inp.closest('[data-ei][data-si]');
     const rt = !inp && under && under.closest && under.closest('#activeSheet .rest-time');
     const rr = rt && rt.closest('.rest-row');
+    const check = under && under.closest && under.closest('#activeSheet .check');
+    if (check) { closeNumpad(); check.click(); return; }
     if (!row && !rr) { closeNumpad(); return; }
     const wasTime = numPad && numPad.mode === 'time';
     commitPad(false);
@@ -985,8 +993,7 @@ function bindPadFields(root) {
     if (inp) { e.preventDefault(); try { inp.blur(); } catch (err) {} }
   }, true);
   root.addEventListener('pointerdown', e => {
-    const inp = e.target.closest && e.target.closest('input[data-pad]');
-    if (inp) openFrom(inp, e);
+    if (e.target.closest && e.target.closest('input[data-pad]')) e.preventDefault();
   }, true);
   root.addEventListener('click', e => {
     const inp = e.target.closest && e.target.closest('input[data-pad]');
@@ -1606,6 +1613,7 @@ function bindBannerOpen(ban) {
   try { await loadAll(); } catch (e) { toast('저장소를 열 수 없어요: ' + e.message, 5000); }
   derive();
   go('profile');
+  if (S.active) resumeActive();
   bindBannerOpen($('#activeBanner'));
   setInterval(tick, 500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
