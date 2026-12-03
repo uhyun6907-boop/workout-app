@@ -498,6 +498,7 @@ function renderStart(v) {
   const tpls = S.templates;
   v.innerHTML = `<div class="topbar"><div class="l"></div><div class="r"></div></div>
   <h1 class="big">워크아웃 시작</h1>
+  ${nextCard()}
   <div class="bold" style="margin-bottom:8px">빠른 시작</div>
   <button class="btn" data-act="start-empty">비어 있는 워크아웃 시작</button>
   <div class="section-h" style="font-size:26px;font-weight:800"><span>템플릿</span><span class="row"><button class="pill" data-act="tpl-new">＋ 템플릿</button><button class="dots" data-act="tpl-menu">•••</button></span></div>
@@ -507,6 +508,40 @@ function renderStart(v) {
      <div class="ex">${esc(t.exercises.map(e => e.name).join(', '))}</div>
      <div class="last">${l ? '🕘 ' + ago(l) : ''}</div></div>`; }).join('')}</div>`
     : `<div class="empty small">템플릿이 없어요.<br>＋ 템플릿으로 만들거나, ••• 메뉴에서 기존 기록으로 자동 생성할 수 있어요.</div>`}`;
+}
+let nextDoc = null;
+async function loadNext() {
+  if (!S.sdsync.token) return;
+  nextDoc = await SD.fetchNext(S.sdsync.token);
+  if (TAB === 'start') render();
+}
+function nextSplit(doc) {
+  const { order, plans } = doc;
+  const matches = (w, x) => w.name === x || w.name === plans[x].name || w.exercises.some(e => plans[x].match.includes(e.name));
+  let split = doc.next;
+  for (const w of D.byStart.filter(w => +D.stats.get(w).date > doc.updated).reverse()) {
+    if (matches(w, split)) split = order[(order.indexOf(split) + 1) % order.length];
+  }
+  return split;
+}
+function planSetsSummary(e) {
+  const warmups = e.sets.filter(s => s.type === 'W').length;
+  const groups = [];
+  for (const s of e.sets) {
+    if (s.type === 'W') continue;
+    const g = groups[groups.length - 1];
+    if (g && g.w === s.w && g.r === s.r) g.n++; else groups.push({ w: s.w, r: s.r, n: 1 });
+  }
+  const label = g => (g.w ? `${nfmt(toU(g.w, e.name))}${unitOf(e.name)}×${nfmt(g.r)}` : `${nfmt(g.r)}렙`) + (g.n > 1 ? ` ×${g.n}` : '');
+  return [warmups ? `워밍업 ${warmups}` : '', groups.map(label).join(', ')].filter(Boolean).join(' · ');
+}
+function nextCard() {
+  if (!S.sdsync.token || !nextDoc) return '';
+  const plan = nextDoc.plans[nextSplit(nextDoc)];
+  return `<div class="card next-card"><h3>다음 워크아웃 시작 · ${esc(plan.name)}</h3>
+    ${plan.note ? `<div class="next-note">${esc(plan.note)}</div>` : ''}
+    ${plan.exercises.map(e => `<div class="next-ex"><b>${esc(e.name)}</b> <span class="muted">· ${esc(planSetsSummary(e))}</span></div>`).join('')}
+    <button class="btn" data-act="next-start">시작</button></div>`;
 }
 function tplOpen(id) {
   const t = S.templates.find(x => x.id === id); if (!t) return;
@@ -551,9 +586,9 @@ function templatesFromHistory() {
 
 /* ================= active workout ================= */
 let restTimer = null; // {end,total}
-function startWorkout(from) {
+function startWorkout(from, prefill) {
   if (S.active) { if (!confirm('진행 중인 워크아웃이 있어요. 취소하고 새로 시작할까요?')) { openActive(); return; } }
-  const exs = from ? from.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: '', r: '', pw: s.w || 0, pr: s.r || 0, type: s.type || 'n', done: false })) })) : [];
+  const exs = from ? from.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: prefill ? s.w : '', r: prefill ? s.r : '', pw: s.w || 0, pr: s.r || 0, type: s.type || 'n', done: false })) })) : [];
   const h = new Date().getHours();
   const defName = h < 5 ? '심야 워크아웃' : h < 9 ? '이른 아침 워크아웃' : h < 12 ? '오전 워크아웃' : h < 18 ? '오후 워크아웃' : '저녁 워크아웃';
   S.active = { id: 'w' + uid(), name: from ? from.name : defName, startTs: Date.now(), exercises: exs, note: '', tplId: from && from.id && S.templates.some(t => t.id === from.id) ? from.id : null };
@@ -1243,7 +1278,7 @@ function finishWorkout() {
   if (A.tplId) { const t = S.templates.find(x => x.id === A.tplId); if (t) { t.lastUsed = w.start; save('templates'); } }
   S.active = null; restTimer = null;
   save('workouts', true); save('active', true);
-  derive(); closeActive();
+  derive(); closeActive(); loadNext();
   const st = D.stats.get(w);
   const prEx = w.exercises.map((e, i) => ({ name: e.name, ...st.exs[i] })).filter(e => e.pr);
   go('history');
@@ -1538,6 +1573,7 @@ document.addEventListener('click', e => {
     case 'w-del': if (confirm('이 워크아웃을 삭제할까요?')) { S.workouts = S.workouts.filter(x => x.id !== id); save('workouts', true); derive(); closeAllModals(); render(); toast('삭제됨'); } break;
     case 'w-edit': editWorkout(id); break;
     case 'start-empty': startWorkout(null); break;
+    case 'next-start': startWorkout(nextDoc.plans[nextSplit(nextDoc)], true); break;
     case 'tpl-new': tplEditor(null); break;
     case 'tpl-open': tplOpen(id); break;
     case 'tpl-edit': tplEditor(id); break;
@@ -1619,7 +1655,7 @@ function bindBannerOpen(ban) {
   setInterval(tick, 500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
   window.addEventListener('online', () => { if (S.sdsync.token) sdSync(false); });
-  if (S.sdsync.token) sdSync(false);
+  if (S.sdsync.token) { sdSync(false); loadNext(); }
   scheduleBackup();
   try {
     const V = window.APP_VERSION, up = localStorage.getItem('wa-updated'), lastV = +(localStorage.getItem('wa-version') || 0);
@@ -1704,7 +1740,7 @@ function bindSdCard(root) {
   }
 }
 function looksLikeToken(t) { return /^(github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}$/.test(t); }
-async function sdConnect(t) { S.sdsync = { ...S.sdsync, token: t, err: '' }; await save('sdsync', true); sdSync(true); scheduleBackup(); }
+async function sdConnect(t) { S.sdsync = { ...S.sdsync, token: t, err: '' }; await save('sdsync', true); sdSync(true); scheduleBackup(); loadNext(); }
 document.addEventListener('paste', e => {
   if (!e.target.classList || !e.target.classList.contains('sd-token')) return;
   const t = ((e.clipboardData && e.clipboardData.getData('text')) || '').trim();

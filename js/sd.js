@@ -1,6 +1,6 @@
 // 심플다이어트 (Simple Diet) bodyweight import / sync, workouts.json backup
 (function (g) {
-  const OWNER = 'uhyun6907-boop', REPO = 'sd-data', BRANCH = 'main', PATH = 'records.json', WORKOUTS_PATH = 'workouts.json';
+  const OWNER = 'uhyun6907-boop', REPO = 'sd-data', BRANCH = 'main', PATH = 'records.json', WORKOUTS_PATH = 'workouts.json', NEXT_PATH = 'next.json';
   const KEY_RE = /^\d{4}-\d{2}-\d{2} (오전|오후)$/;
   const pad = n => String(n).padStart(2, '0');
   const slotOfHour = h => (h >= 4 && h < 12 ? '오전' : '오후'); // same rule as Simple Diet sync.ts slotOfT
@@ -62,6 +62,29 @@
     const f = await getFile(token, PATH);
     if (!f) throw new Error('sd-data 저장소의 records.json을 읽을 수 없어요 (404). 토큰에 sd-data Contents 읽기 권한이 있는지 확인하세요.');
     return parseRecords(f.text);
+  }
+
+  const isSet = s => s && Number.isFinite(s.w) && Number.isFinite(s.r);
+  function parseNext(text) {
+    const d = JSON.parse(text);
+    const order = d && Array.isArray(d.order) ? d.order.filter(x => typeof x === 'string') : [];
+    if (!order.length || !order.includes(d.next) || !d.plans) return null;
+    const plans = {};
+    for (const k of order) {
+      const p = d.plans[k];
+      if (!p || !Array.isArray(p.exercises) || !p.exercises.every(e => e && typeof e.name === 'string' && Array.isArray(e.sets) && e.sets.every(isSet))) return null;
+      plans[k] = {
+        name: typeof p.name === 'string' && p.name ? p.name : k,
+        match: Array.isArray(p.match) ? p.match : [],
+        note: typeof p.note === 'string' ? p.note : '',
+        exercises: p.exercises.map(e => ({ name: e.name, sets: e.sets.map(s => ({ w: s.w, r: s.r, type: s.type === 'W' ? 'W' : 'n' })) })),
+      };
+    }
+    return { updated: Number(d.updated) || 0, order, next: d.next, plans };
+  }
+  async function fetchNext(token) {
+    try { const f = await getFile(token, NEXT_PATH); return f && parseNext(f.text); }
+    catch (e) { return null; }
   }
 
   function utf8ToB64(text) {
@@ -138,6 +161,6 @@
     return [...out.values()];
   }
 
-  g.SD = { parseCsv, fetchRemote, pushWorkouts, parseRecords, applyRecords, readSameOrigin, skOf, slotOfHour, pad };
+  g.SD = { parseCsv, fetchRemote, fetchNext, pushWorkouts, parseRecords, applyRecords, readSameOrigin, skOf, slotOfHour, pad };
   if (typeof module !== 'undefined') module.exports = g.SD;
 })(typeof window !== 'undefined' ? window : globalThis);

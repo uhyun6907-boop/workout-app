@@ -193,3 +193,7 @@ h1.big{font-size:34px;font-weight:800;margin:6px 0 14px;letter-spacing:-.5px}
 #rpePop .rc{margin-top:8px;width:100%;border:0;border-radius:9px;background:#48484A;color:#fff;font-weight:700;padding:10px;font-size:14px}
 .full.pad-open .fbody{padding-bottom:calc(300px + var(--sab))!important}
 .rpe-dot{position:absolute;bottom:-2px;right:-2px;font-size:8px;font-weight:800;background:var(--blue);color:#fff;border-radius:6px;padding:0 3px;line-height:12px;min-width:12px}
+.next-card{border:2px solid var(--blue)}
+.next-card .next-note{color:var(--sub);font-size:14px;line-height:1.45;margin:6px 0 10px;white-space:pre-wrap}
+.next-card .next-ex{font-size:14px;line-height:1.4;padding:3px 0;overflow-wrap:anywhere}
+.next-card .btn{margin-top:12px}
