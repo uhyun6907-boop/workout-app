@@ -1,6 +1,6 @@
-// 심플다이어트 (Simple Diet) bodyweight import / read-only sync
+// 심플다이어트 (Simple Diet) bodyweight import / sync, workouts.json backup
 (function (g) {
-  const OWNER = 'uhyun6907-boop', REPO = 'sd-data', BRANCH = 'main', PATH = 'records.json';
+  const OWNER = 'uhyun6907-boop', REPO = 'sd-data', BRANCH = 'main', PATH = 'records.json', WORKOUTS_PATH = 'workouts.json';
   const KEY_RE = /^\d{4}-\d{2}-\d{2} (오전|오후)$/;
   const pad = n => String(n).padStart(2, '0');
   const slotOfHour = h => (h >= 4 && h < 12 ? '오전' : '오후'); // same rule as Simple Diet sync.ts slotOfT
@@ -41,25 +41,51 @@
     }
     return out;
   }
-  // READ ONLY: only GET requests are ever made.
-  async function fetchRemote(token) {
-    const api = `https://api.github.com/repos/${OWNER}/${REPO}/contents/${PATH}`;
-    const hdr = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  const API = `https://api.github.com/repos/${OWNER}/${REPO}/contents/`;
+  const ghHeaders = token => ({ Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' });
+  async function getFile(token, path) {
+    const hdr = ghHeaders(token);
     let r;
-    try { r = await fetch(`${api}?ref=${BRANCH}&t=${Date.now()}`, { headers: hdr, cache: 'no-store' }); }
+    try { r = await fetch(`${API}${path}?ref=${BRANCH}&t=${Date.now()}`, { headers: hdr, cache: 'no-store' }); }
     catch (e) { throw new Error('오프라인이거나 GitHub에 연결할 수 없어요'); }
+    if (r.status === 404) return null;
     if (r.status === 401) throw new Error('토큰이 올바르지 않거나 만료됐어요 (401)');
-    if (r.status === 403 || r.status === 404) throw new Error(`sd-data 저장소의 records.json을 읽을 수 없어요 (${r.status}). 토큰에 sd-data Contents 읽기 권한이 있는지 확인하세요.`);
+    if (r.status === 403) throw new Error(`sd-data 저장소의 ${path}을 읽을 수 없어요 (403). 토큰에 sd-data Contents 권한이 있는지 확인하세요.`);
     if (!r.ok) throw new Error('GitHub 오류 ' + r.status);
     const j = await r.json();
-    let text;
-    if (j.content && j.encoding === 'base64') text = b64ToUtf8(j.content);
-    else {
-      const raw = await fetch(`${api}?ref=${BRANCH}`, { headers: { ...hdr, Accept: 'application/vnd.github.raw' }, cache: 'no-store' });
-      if (!raw.ok) throw new Error('GitHub 오류 ' + raw.status);
-      text = await raw.text();
+    if (j.content && j.encoding === 'base64') return { sha: j.sha, text: b64ToUtf8(j.content) };
+    const raw = await fetch(`${API}${path}?ref=${BRANCH}&t=${Date.now()}`, { headers: { ...hdr, Accept: 'application/vnd.github.raw' }, cache: 'no-store' });
+    if (!raw.ok) throw new Error('GitHub 오류 ' + raw.status);
+    return { sha: j.sha, text: await raw.text() };
+  }
+  async function fetchRemote(token) {
+    const f = await getFile(token, PATH);
+    if (!f) throw new Error('sd-data 저장소의 records.json을 읽을 수 없어요 (404). 토큰에 sd-data Contents 읽기 권한이 있는지 확인하세요.');
+    return parseRecords(f.text);
+  }
+
+  function utf8ToB64(text) {
+    const bytes = new TextEncoder().encode(text); let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  const sameData = (a, b) => JSON.stringify({ ...a, updated: 0 }) === JSON.stringify({ ...b, updated: 0 });
+  async function pushWorkouts(token, doc) {
+    for (let attempt = 0; ; attempt++) {
+      const cur = await getFile(token, WORKOUTS_PATH);
+      let remote = null;
+      try { remote = cur && JSON.parse(cur.text); } catch (e) { remote = null; }
+      if (remote && sameData(remote, doc)) return false;
+      const body = { message: 'workouts.json 백업', content: utf8ToB64(JSON.stringify(doc)), branch: BRANCH };
+      if (cur) body.sha = cur.sha;
+      let r;
+      try { r = await fetch(API + WORKOUTS_PATH, { method: 'PUT', headers: ghHeaders(token), body: JSON.stringify(body), cache: 'no-store' }); }
+      catch (e) { throw new Error('오프라인이거나 GitHub에 연결할 수 없어요'); }
+      if (r.ok) return true;
+      if ((r.status === 409 || r.status === 422) && attempt === 0) continue;
+      if (r.status === 403 || r.status === 404) throw new Error(`workouts.json을 쓸 수 없어요 (${r.status}). 토큰에 sd-data Contents 쓰기 권한이 필요해요.`);
+      throw new Error('GitHub 오류 ' + r.status);
     }
-    return parseRecords(text);
   }
   function recToEntry(k, r) {
     const t = /^(\d{1,2}):(\d{2})/.exec(r.time) || [0, '07', '00'];
@@ -112,6 +138,6 @@
     return [...out.values()];
   }
 
-  g.SD = { parseCsv, fetchRemote, parseRecords, applyRecords, readSameOrigin, skOf, slotOfHour, pad };
+  g.SD = { parseCsv, fetchRemote, pushWorkouts, parseRecords, applyRecords, readSameOrigin, skOf, slotOfHour, pad };
   if (typeof module !== 'undefined') module.exports = g.SD;
 })(typeof window !== 'undefined' ? window : globalThis);

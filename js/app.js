@@ -19,6 +19,7 @@ const saveTimers = {};
 function save(k, now) {
   clearTimeout(saveTimers[k]);
   const f = () => dbSet(k, S[k]).catch(e => toast('저장 실패: ' + e.message));
+  if (k === 'workouts') scheduleBackup();
   if (now) return f();
   saveTimers[k] = setTimeout(f, 300);
 }
@@ -1619,6 +1620,7 @@ function bindBannerOpen(ban) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
   window.addEventListener('online', () => { if (S.sdsync.token) sdSync(false); });
   if (S.sdsync.token) sdSync(false);
+  scheduleBackup();
   try {
     const V = window.APP_VERSION, up = localStorage.getItem('wa-updated'), lastV = +(localStorage.getItem('wa-version') || 0);
     localStorage.removeItem('wa-updated'); localStorage.setItem('wa-version', String(V));
@@ -1661,10 +1663,11 @@ function sdCardHtml() {
   <div class="range" style="margin:0 0 6px"><button data-act="bwsrc" data-v="pm" class="${S.settings.bwSrc === 'pm' ? 'on' : ''}">오후만</button><button data-act="bwsrc" data-v="all" class="${S.settings.bwSrc !== 'pm' ? 'on' : ''}">전체</button></div>
   <div class="muted tiny" style="margin-bottom:12px;line-height:1.5">${S.settings.bwSrc === 'pm' ? '심플다이어트의 오후 기록만 써요 (하루에 여러 개면 가장 늦은 값). 오후 기록이 없는 날은 빠져요.' : '하루 첫(아침) 기록을 써요.'}</div>
   <label class="btn light" style="margin-bottom:12px">심플다이어트 CSV 가져오기<input type="file" accept=".csv,text/csv,text/plain" class="f-sdcsv" hidden></label>
-  <div class="bold" style="margin-bottom:4px">심플다이어트 연동 (읽기 전용 자동 동기화)</div>
-  <div class="muted tiny" style="line-height:1.5;margin-bottom:8px">선택 사항이에요. 심플다이어트 앱을 이미 쓰는 사람만 필요해요. 체중은 프로필 체중 카드의 ＋ 버튼으로 직접 기록하면 돼요.<br>연동하면 심플다이어트의 체중 기록을 읽기만 해요. 이 앱은 원격 저장소에 절대 쓰지 않아요. 토큰은 이 기기에만 저장되고 백업 파일에도 안 들어가요.</div>
+  <div class="bold" style="margin-bottom:4px">심플다이어트 연동 (체중 읽기 · 운동 기록 백업)</div>
+  <div class="muted tiny" style="line-height:1.5;margin-bottom:8px">선택 사항이에요. 심플다이어트 앱을 이미 쓰는 사람만 필요해요. 체중은 프로필 체중 카드의 ＋ 버튼으로 직접 기록하면 돼요.<br>연동하면 심플다이어트의 체중 기록(records.json)은 읽기만 하고, 운동 기록은 같은 저장소의 workouts.json 한 파일에만 백업해요. 토큰은 이 기기에만 저장되고 백업 파일에도 안 들어가요.</div>
   ${z.token ? `<div class="list-row"><span>상태</span><span class="small" style="text-align:right">${z.err ? `<span style="color:var(--red)">${esc(z.err)}</span>` : last ? `✅ ${fmtShort(last)} ${pad(last.getHours())}:${pad(last.getMinutes())} · ${(z.count || 0).toLocaleString('ko-KR')}개` : '아직 동기화 안 함'}</span></div>
     ${z.lastMsg ? `<div class="muted tiny" style="margin:-4px 0 8px;text-align:right">${esc(z.lastMsg)}</div>` : ''}
+    <div class="muted tiny" style="margin:2px 0 8px;text-align:right">운동 기록 백업: ${z.bkErr ? `<span style="color:var(--red)">${esc(z.bkErr)}</span>` : z.bk ? `마지막 ${pad(new Date(z.bk).getHours())}:${pad(new Date(z.bk).getMinutes())}` : '아직 안 함'}</div>
     <button class="btn" data-sd="sync" style="margin-bottom:8px">${sdBusy ? '동기화 중…' : '지금 동기화'}</button>
     <button class="btn gray" data-sd="off">연동 해제 (토큰 삭제)</button>`
   : `<div class="field"><label>GitHub 토큰</label><div class="row"><input class="sd-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_… 또는 ghp_…" style="flex:1"><button class="pill" data-sd="paste" style="padding:10px 12px;white-space:nowrap">붙여넣기</button></div></div>
@@ -1701,7 +1704,7 @@ function bindSdCard(root) {
   }
 }
 function looksLikeToken(t) { return /^(github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}$/.test(t); }
-async function sdConnect(t) { S.sdsync = { ...S.sdsync, token: t, err: '' }; await save('sdsync', true); sdSync(true); }
+async function sdConnect(t) { S.sdsync = { ...S.sdsync, token: t, err: '' }; await save('sdsync', true); sdSync(true); scheduleBackup(); }
 document.addEventListener('paste', e => {
   if (!e.target.classList || !e.target.classList.contains('sd-token')) return;
   const t = ((e.clipboardData && e.clipboardData.getData('text')) || '').trim();
@@ -1730,6 +1733,29 @@ function importSdCsv(text) {
     <button class="btn" data-close>확인</button></div>`);
     refreshSdCard();
   } catch (e) { toast('가져오기 실패: ' + e.message, 4000); }
+}
+function workoutsDoc() {
+  const byStart = (a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0;
+  const notes = o => o.note ? { notes: o.note } : {};
+  const setOut = s => ({ w: s.w, r: s.r, done: true, ...(s.type && s.type !== 'n' ? { type: s.type } : {}), ...(s.rpe ? { rpe: s.rpe } : {}), ...(s.dist ? { dist: s.dist } : {}), ...(s.sec ? { sec: s.sec } : {}) });
+  const workouts = S.workouts.slice().sort(byStart).map(w => ({ date: w.start.slice(0, 10), start: w.start.slice(11, 16), name: w.name, durationMin: Math.round((w.duration || 0) / 60), ...notes(w),
+    exercises: w.exercises.map(e => ({ name: e.name, ...notes(e), sets: e.sets.map(setOut) })) }));
+  const bodyweight = S.bw.map(e => ({ date: e.date.slice(0, 10), time: e.date.slice(11, 16), kg: e.kg })).sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : a.date + a.time > b.date + b.time ? 1 : 0));
+  return { v: 1, updated: Date.now(), workouts, ...(bodyweight.length ? { bodyweight } : {}) };
+}
+let backupTimer = 0, backupBusy = false, backupAgain = false;
+function scheduleBackup() { if (!S.sdsync.token) return; clearTimeout(backupTimer); backupTimer = setTimeout(backupWorkouts, 3000); }
+async function backupWorkouts() {
+  const token = S.sdsync.token; if (!token) return;
+  if (backupBusy) { backupAgain = true; return; }
+  backupBusy = true;
+  try { await SD.pushWorkouts(token, workoutsDoc()); S.sdsync = { ...S.sdsync, bk: Date.now(), bkErr: '' }; }
+  catch (e) { S.sdsync = { ...S.sdsync, bkErr: e.message }; }
+  finally {
+    backupBusy = false;
+    if (S.sdsync.token) { save('sdsync', true); refreshSdCard(); }
+    if (backupAgain) { backupAgain = false; backupWorkouts(); }
+  }
 }
 async function sdSync(manual) {
   const z = S.sdsync; if (!z.token || sdBusy) return;
