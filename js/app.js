@@ -32,6 +32,11 @@ function normalizeLoaded() {
   if (hadDerived) S.workouts = S.workouts.map(w => ({ ...withoutDerived(w), exercises: w.exercises.map(withoutDerived) }));
   return hadDerived;
 }
+function normalizeActive() {
+  const A = S.active;
+  for (const ex of A.exercises) for (const s of ex.sets) if (s.done && !s.rest) s.rest = restSec(ex, s);
+  if (A.restTimer && A.restTimer.end <= Date.now()) A.restTimer = null;
+}
 async function loadAll() {
   for (const k of KEYS) { const v = await dbGet(k); if (v !== undefined) S[k] = v; }
   if (normalizeLoaded()) await save('workouts', true);
@@ -585,14 +590,12 @@ function templatesFromHistory() {
 }
 
 /* ================= active workout ================= */
-let restTimer = null; // {end,total}
 function startWorkout(from, prefill) {
   if (S.active) { if (!confirm('진행 중인 워크아웃이 있어요. 취소하고 새로 시작할까요?')) { openActive(); return; } }
   const exs = from ? from.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: prefill ? s.w : '', r: prefill ? s.r : '', pw: s.w || 0, pr: s.r || 0, type: s.type || 'n', done: false })) })) : [];
   const h = new Date().getHours();
   const defName = h < 5 ? '심야 워크아웃' : h < 9 ? '이른 아침 워크아웃' : h < 12 ? '오전 워크아웃' : h < 18 ? '오후 워크아웃' : '저녁 워크아웃';
-  S.active = { id: 'w' + uid(), name: from ? from.name : defName, startTs: Date.now(), exercises: exs, note: '', tplId: from && from.id && S.templates.some(t => t.id === from.id) ? from.id : null };
-  restTimer = null;
+  S.active = { id: 'w' + uid(), name: from ? from.name : defName, startTs: Date.now(), exercises: exs, note: '', tplId: from && from.id && S.templates.some(t => t.id === from.id) ? from.id : null, restTimer: null };
   save('active', true); closeAllModals(); openActive();
 }
 function openActive(opts = {}) {
@@ -620,9 +623,10 @@ function openActive(opts = {}) {
   if (opts.fromY != null) snapIn(opts.fromY);
   else if (opts.animate !== false) snapIn(H);
 }
+function nextOpenSet() { return S.active.exercises.flatMap((e, ei) => e.sets.map((s, si) => ({ s, ei, si }))).find(x => !x.s.done); }
 function resumeActive() {
   openActive({ animate: false });
-  const next = S.active.exercises.flatMap((e, ei) => e.sets.map((s, si) => ({ s, ei, si }))).find(x => !x.s.done);
+  const next = nextOpenSet();
   const row = next && $(`#activeSheet .swipe-row[data-ei="${next.ei}"][data-si="${next.si}"]`);
   if (row) row.scrollIntoView({ block: 'center' });
 }
@@ -632,7 +636,7 @@ function bindSheetDrag(el) {
   const pt = e => e.touches ? e.touches[0] : e;
   const canStart = (target) => {
     if (numPad) return false;
-    if (!target || target.closest('input, textarea, select, button, a, .rest-quick, label, .swipe-row, #numpad, #numpadScrim, #rpePop')) return false;
+    if (!target || target.closest('input, textarea, select, button, a, .rest-quick, label, .swipe-row, #numpad, #rpePop')) return false;
     if (target.closest('.fhead, .sheet-handle')) return 'head';
     const body = el.querySelector('.fbody');
     if (body && body.contains(target) && body.scrollTop <= 1) return 'body';
@@ -797,13 +801,16 @@ function deleteSet(ei, si) {
   const A = S.active; if (!A || !A.exercises[ei]) return;
   const ex = A.exercises[ei]; if (!ex.sets[si]) return;
   const snap = { ei, si, set: { ...ex.sets[si] }, name: ex.name };
-  if (!stopRestForSet(ei, si) && restTimer && restTimer.ei === ei && restTimer.si > si) restTimer.si--;
+  const rt = A.restTimer;
+  if (!stopRestForSet(ei, si) && rt && rt.ei === ei && rt.si > si) rt.si--;
   ex.sets.splice(si, 1);
   save('active'); drawActive();
   toastAction('세트 삭제됨', '실행 취소', () => {
     const ex2 = S.active && S.active.exercises[snap.ei];
     if (!ex2 || ex2.name !== snap.name) return toast('실행 취소할 수 없어요');
-    ex2.sets.splice(Math.min(snap.si, ex2.sets.length), 0, snap.set);
+    const at = Math.min(snap.si, ex2.sets.length), rt2 = S.active.restTimer;
+    ex2.sets.splice(at, 0, snap.set);
+    if (rt2 && rt2.ei === snap.ei && rt2.si >= at) rt2.si++;
     save('active'); drawActive(); toast('삭제 취소됨');
   }, 4000);
 }
@@ -811,6 +818,7 @@ function normalIndex(sets, si) { let n = 0; for (let i = 0; i <= si; i++) if (se
 function drawActive() {
   const el = $('#activeSheet'); if (!el) return; const A = S.active;
   const scroll = el.querySelector('.fbody') ? el.querySelector('.fbody').scrollTop : 0;
+  const next = nextOpenSet();
   el.innerHTML = `<div class="fhead"><div class="sheet-handle" aria-hidden="true"><i></i></div><div class="fhead-row"><div class="bold" id="awClock" style="font-variant-numeric:tabular-nums">${fmtClock((Date.now() - A.startTs) / 1000)}</div><button class="pill" style="background:var(--green);color:#fff" data-a="finish">완료</button></div></div>
   <div class="fbody">
     <div class="aw-title-row"><input class="aw-name" value="${esc(A.name)}" style="font-size:24px;font-weight:800;border:0;outline:none;padding:6px 0"></div>
@@ -823,7 +831,7 @@ function drawActive() {
       ${e.sets.map((s, si) => {
         const p = lp && lp.ex.sets[si];
         const ph = p ? p : (s.pw || s.pr ? { w: s.pw, r: s.pr } : null);
-        return `<div class="swipe-row" data-ei="${ei}" data-si="${si}"><div class="swipe-actions"><button type="button" class="swipe-del" data-a="delset">삭제</button></div>
+        return `<div class="swipe-row${next && next.s === s ? ' next' : ''}" data-ei="${ei}" data-si="${si}"><div class="swipe-actions"><button type="button" class="swipe-del" data-a="delset">삭제</button></div>
         <div class="swipe-front ${s.done ? 'done' : ''}"><div class="swipe-cols">
           <button class="stype ${s.type}" data-a="stype">${s.type === 'n' ? normalIndex(e.sets, si) : s.type}</button>
           <div class="prev">${p ? `<button type="button" class="prev-btn" data-a="useprev">${esc(p.w ? nfmt(toU(p.w, e.name)) + ' × ' + nfmt(p.r) : nfmt(p.r) + '렙')}</button>` : '—'}</div>
@@ -831,7 +839,7 @@ function drawActive() {
           <input readonly inputmode="none" autocomplete="off" data-f="r" data-pad="r" value="${s.r === '' ? '' : nfmt(s.r)}" placeholder="${ph && ph.r ? nfmt(ph.r) : ''}">
           <button class="check" data-a="check" ${s.rpe ? `title="RPE ${s.rpe}"` : ''}>${ICON.check}${s.rpe ? `<span class="rpe-dot">${s.rpe}</span>` : ''}</button>
         </div></div></div>
-        <div class="rest-row ${s.done ? 'past' : ''}" data-rei="${ei}" data-rsi="${si}"><div class="rest-line"><i></i><button class="rest-time" data-a="restedit">${fmtClock(restSec(e, s))}</button></div></div>`;
+        <div class="rest-row ${s.done ? 'past' : ''}" data-a="restedit" data-rei="${ei}" data-rsi="${si}"><div class="rest-line"><i></i><button class="rest-time">${fmtClock(restSec(e, s))}</button></div></div>`;
       }).join('')}
       <button class="btn gray" style="padding:8px;font-size:15px;margin-top:4px" data-a="addset" data-ei="${ei}">＋ 세트 추가</button></div>`;
     }).join('')}
@@ -865,8 +873,9 @@ function activeClick(e) {
   const rr = b.closest('[data-rei][data-rsi]');
   const ex = tr ? A.exercises[+tr.dataset.ei] : rr ? A.exercises[+rr.dataset.rei] : (b.dataset.ei != null ? A.exercises[+b.dataset.ei] : null);
   const si = tr ? +tr.dataset.si : rr ? +rr.dataset.rsi : -1;
-  if (a === 'restedit') { openNumpad({ mode: 'time', ei: +rr.dataset.rei, si, el: b }); return; }
+  if (a === 'restedit') { openNumpad({ mode: 'time', ei: +rr.dataset.rei, si }); return; }
   if (a === 'check') {
+    closeNumpad();
     const s = ex.sets[si];
     const ei = +tr.dataset.ei;
     if (!s.done) {
@@ -874,12 +883,11 @@ function activeClick(e) {
       if (s.w === '') s.w = s.pw || s.pr ? (s.pw || 0) : (p ? p.w : 0);
       if (s.r === '') s.r = s.pw || s.pr ? (s.pr || 0) : (p ? p.r : 0);
       s.done = true;
-      // always auto-start rest between sets; skip only when this was the last open set of the whole workout
+      s.rest = restSec(ex, s);
       const allDone = A.exercises.every(x => x.sets.every(z => z.done));
-      if (!allDone) { startRest(restSec(ex, s)); restTimer.ei = ei; restTimer.si = si; } else { restTimer = null; }
+      if (!allDone) startRest(s.rest, ei, si); else A.restTimer = null;
     } else {
       s.done = false;
-      // unchecking the set that started the current rest → cancel it (no beep/toast)
       stopRestForSet(ei, si);
     }
     save('active'); drawActive(); return;
@@ -889,7 +897,7 @@ function activeClick(e) {
   if (a === 'addset') { const last = ex.sets[ex.sets.length - 1]; ex.sets.push({ w: '', r: '', type: 'n', done: false, pw: last ? (last.w === '' ? last.pw : last.w) : 0, pr: last ? (last.r === '' ? last.pr : last.r) : 0 }); save('active'); drawActive(); return; }
   if (a === 'addex') { pickExercise(names => { for (const n of names) { const lp = lastPerformance(n); const sets = lp ? lp.ex.sets.map(s => ({ w: '', r: '', type: s.type, done: false })) : [{ w: '', r: '', type: 'n', done: false }]; A.exercises.push({ name: n, sets, rest: lastRestOf(n) || undefined }); } save('active'); drawActive(); }); return; }
   if (a === 'exinfo') { exDetail(ex.name, true); return; }
-  if (a === 'rt-set') { if (!restTimer) return; const left = Math.max(30, Math.round((restTimer.end - Date.now()) / 15000) * 15); pickRest('남은 휴식 시간 설정', left, t => { if (restTimer) { restTimer.end = Date.now() + t * 1000; restTimer.total = t; drawTimer(); } }); return; }
+  if (a === 'rt-set') { closeNumpad(); if (!A.restTimer) return; const left = Math.max(30, Math.round((A.restTimer.end - Date.now()) / 15000) * 15); pickRest('남은 휴식 시간 설정', left, t => { const rt = S.active && S.active.restTimer; if (rt) { rt.end = Date.now() + t * 1000; rt.total = t; save('active'); drawTimer(); } }); return; }
   if (a === 'exmenu') {
     const ei = +b.dataset.ei;
     const m = openModal(`<div class="modal-h"><span></span><h2>${esc(ex.name)}</h2><button class="xbtn" data-close>✕</button></div>
@@ -905,7 +913,7 @@ function activeClick(e) {
     });
     return;
   }
-  if (a === 'cancel') { if (confirm('워크아웃을 취소할까요? 기록이 저장되지 않아요.')) { S.active = null; restTimer = null; save('active', true); closeActive(); render(); } return; }
+  if (a === 'cancel') { if (confirm('워크아웃을 취소할까요? 기록이 저장되지 않아요.')) { S.active = null; save('active', true); closeActive(); render(); } return; }
   if (a === 'finish') { finishWorkout(); return; }
   if (a === 'useprev') {
     const s = ex.sets[si]; const lp = lastPerformance(ex.name); const p = lp && lp.ex.sets[si];
@@ -920,9 +928,10 @@ function activeClick(e) {
     return;
   }
   if (a === 'rest-now') { startRest(+b.dataset.rn || 60); drawTimer(); updateBanner(); toast(`휴식 ${fmtClock(+b.dataset.rn || 60)}`); return; }
-  if (a === 'rt-minus') { if (restTimer) { restTimer.end -= 15000; restTimer.total = Math.max(1, restTimer.total - 15); } drawTimer(); return; }
-  if (a === 'rt-plus') { if (restTimer) { restTimer.end += 15000; restTimer.total += 15; } drawTimer(); return; }
-  if (a === 'rt-skip') { restTimer = null; drawTimer(); updateBanner(); return; }
+  const rt = A.restTimer;
+  if (a === 'rt-minus') { if (rt) { rt.end -= 15000; rt.total = Math.max(1, rt.total - 15); save('active'); } drawTimer(); return; }
+  if (a === 'rt-plus') { if (rt) { rt.end += 15000; rt.total += 15; save('active'); } drawTimer(); return; }
+  if (a === 'rt-skip') { A.restTimer = null; save('active'); drawTimer(); updateBanner(); return; }
 }
 function lastRestOf(name) { const h = D.exHist[name] || []; for (let i = h.length - 1; i >= 0; i--) if (h[i].ex.rest > 0) return h[i].ex.rest; return 0; }
 function restSec(ex, s) { return s.rest || ex.rest || lastRestOf(ex.name) || (S.settings.exRest || {})[ex.name] || S.settings.rest; }
@@ -935,10 +944,11 @@ function pickRest(title, cur, cb) {
 // keypad digits -> seconds: last two digits = seconds ("200"=2:00, "130"=1:30, "45"=0:45, "1000"=10:00, "90"=1:30)
 function digitsToSec(d) { d = String(d || '').replace(/\D/g, '').slice(-4); if (!d) return 0; const n = +d; return Math.floor(n / 100) * 60 + (n % 100); }
 function applyRest(ei, si, t, all) {
-  const A = S.active, ex = A.exercises[ei];
-  ex.sets.forEach((z, i) => { if (i === si || (all ? true : (i > si && !z.done))) z.rest = t; });
+  const A = S.active, ex = A.exercises[ei], rt = A.restTimer;
+  if (rt && rt.ei === ei && rt.si === si) { rt.end = Date.now() + t * 1000; rt.total = t; }
+  if (ex.sets[si].done && !all) { ex.sets[si].rest = t; save('active'); toast(`휴식 ${fmtClock(t)} · 이 세트 기록만 수정`); return; }
+  ex.sets.forEach((z, i) => { if (!z.done && (all || i >= si)) z.rest = t; });
   ex.rest = t; S.settings.exRest = { ...(S.settings.exRest || {}), [ex.name]: t }; save('settings'); save('active');
-  if (restTimer && restTimer.ei === ei && restTimer.si === si) { restTimer.end = Date.now() + t * 1000; restTimer.total = t; }
   if (!all) toastAction(`휴식 ${fmtClock(t)} · 이 세트와 이후 세트, 다음 워크아웃에 적용`, '모든 세트', () => { applyRest(ei, si, t, true); drawActive(); toast('모든 세트에 적용됨'); });
 }
 function toastAction(msg, label, fn, ms = 4500) {
@@ -952,7 +962,6 @@ function toastAction(msg, label, fn, ms = 4500) {
 let numPad = null; // { mode:'w'|'r'|'time', ei, si, fresh, text }
 function ensureNumpad() {
   if ($('#numpad')) return;
-  const scrim = document.createElement('div'); scrim.id = 'numpadScrim';
   const padEl = document.createElement('div'); padEl.id = 'numpad'; padEl.setAttribute('aria-hidden', 'true');
   padEl.innerHTML = `<div class="np-handle"><i></i></div>
     <div class="np-grid">
@@ -969,8 +978,7 @@ function ensureNumpad() {
   rpe.innerHTML = `<div class="rh"><span>RPE</span><button type="button" data-rpe="x" style="border:0;background:transparent;color:#aaa;font-size:18px">✕</button></div>
     <div class="rg">${[6,6.5,7,7.5,8,8.5,9,9.5,10].map(v => `<button type="button" data-rpe="${v}">${v}</button>`).join('')}</div>
     <button type="button" class="rc" data-rpe="clear">지우기</button>`;
-  document.body.append(scrim, padEl, rpe);
-  // block sheet gestures
+  document.body.append(padEl, rpe);
   const stop = e => { e.stopPropagation(); };
   padEl.addEventListener('touchstart', stop, { passive: true });
   padEl.addEventListener('touchmove', e => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
@@ -994,26 +1002,22 @@ function ensureNumpad() {
     if (dy > 70) closeNumpad();
   }, { passive: true });
   padEl.addEventListener('click', onNumpadClick);
-  // tap outside the keypad: if it lands on another kg/reps/rest field, switch to it in one tap
-  scrim.addEventListener('click', e => {
-    let under = null;
-    try { scrim.style.pointerEvents = 'none'; under = document.elementFromPoint(e.clientX, e.clientY); } catch (err) {}
-    scrim.style.pointerEvents = '';
-    const inp = under && under.closest && under.closest('#activeSheet input[data-pad]');
-    const row = inp && inp.closest('[data-ei][data-si]');
-    const rt = !inp && under && under.closest && under.closest('#activeSheet .rest-time');
-    const rr = rt && rt.closest('.rest-row');
-    const check = under && under.closest && under.closest('#activeSheet .check');
-    if (check) { closeNumpad(); check.click(); return; }
-    if (!row && !rr) { closeNumpad(); return; }
-    const wasTime = numPad && numPad.mode === 'time';
-    commitPad(false);
-    const rp = $('#rpePop'); if (rp) rp.classList.remove('on');
-    if (wasTime) drawActive();
-    if (row) openNumpad({ mode: inp.dataset.pad, ei: +row.dataset.ei, si: +row.dataset.si });
-    else openNumpad({ mode: 'time', ei: +rr.dataset.rei, si: +rr.dataset.rsi });
-  });
   rpe.addEventListener('click', onRpeClick);
+  document.addEventListener('click', e => {
+    if (!numPad || e.target.closest('#numpad, #rpePop, #toast, #activeSheet :is(input[data-pad], .rest-row, .check, .timer-bar)')) return;
+    e.preventDefault(); e.stopPropagation();
+    closeNumpad();
+  }, true);
+  let listTouch = null;
+  document.addEventListener('touchstart', e => {
+    listTouch = numPad && e.touches.length === 1 && e.target.closest('#activeSheet .fbody') ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true, capture: true });
+  document.addEventListener('touchmove', e => {
+    if (!listTouch || !numPad) return;
+    const dx = e.touches[0].clientX - listTouch.x, dy = e.touches[0].clientY - listTouch.y;
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { listTouch = null; closeNumpad(); }
+  }, { passive: true, capture: true });
+  document.addEventListener('wheel', e => { if (numPad && e.target.closest('#activeSheet .fbody')) closeNumpad(); }, { passive: true });
 }
 function bindPadFields(root) {
   if (root._padBound) return; root._padBound = true;
@@ -1022,7 +1026,7 @@ function bindPadFields(root) {
     e.preventDefault(); e.stopPropagation();
     try { inp.blur(); } catch (err) {}
     const row = inp.closest('[data-ei][data-si]'); if (!row) return;
-    openNumpad({ mode: inp.dataset.pad, ei: +row.dataset.ei, si: +row.dataset.si, el: inp });
+    openNumpad({ mode: inp.dataset.pad, ei: +row.dataset.ei, si: +row.dataset.si });
   };
   root.addEventListener('focusin', e => {
     const inp = e.target.closest && e.target.closest('input[data-pad]');
@@ -1040,34 +1044,34 @@ function openNumpad(opts) {
   ensureNumpad();
   const { mode, ei, si } = opts;
   const A = S.active; if (!A || !A.exercises[ei] || !A.exercises[ei].sets[si]) return;
+  commitPad();
   const s = A.exercises[ei].sets[si];
   let text = '';
   if (mode === 'w') text = s.w === '' ? '' : nfmt(toU(s.w, A.exercises[ei].name));
   else if (mode === 'r') text = s.r === '' ? '' : nfmt(s.r);
   numPad = { mode, ei, si, fresh: true, text };
-  const sheet = $('#activeSheet'); if (sheet) sheet.classList.add('pad-open');
-  $('#numpadScrim').classList.add('on');
   const np = $('#numpad'); np.classList.add('on'); np.setAttribute('aria-hidden', 'false');
-  // decimal key visibility
+  $('#rpePop').classList.remove('on');
+  const sheet = $('#activeSheet'); if (sheet) { sheet.classList.add('pad-open'); sheet.style.setProperty('--padh', np.offsetHeight + 'px'); }
   const dot = np.querySelector('[data-k=dot]');
   if (dot) {
     if (mode === 'w') { dot.textContent = '.'; dot.classList.remove('np-empty'); }
     else { dot.textContent = ''; dot.classList.add('np-empty'); }
   }
-  // RPE only for w/r
   const rpeBtn = np.querySelector('[data-k=rpe]');
   if (rpeBtn) rpeBtn.style.visibility = mode === 'time' ? 'hidden' : 'visible';
   highlightPadField();
+  drawTimer();
   scrollPadIntoView();
   syncPadDisplay();
 }
 function closeNumpad() {
   if (!numPad) return;
-  commitPad(false);
+  commitPad();
   numPad = null;
   const sheet = $('#activeSheet'); if (sheet) sheet.classList.remove('pad-open');
   const np = $('#numpad'); if (np) { np.classList.remove('on'); np.setAttribute('aria-hidden', 'true'); np.style.transform = ''; }
-  const sc = $('#numpadScrim'); if (sc) sc.classList.remove('on');
+  drawTimer();
   const rp = $('#rpePop'); if (rp) rp.classList.remove('on');
   $$('.pad-focus').forEach(el => el.classList.remove('pad-focus', 'pad-caret'));
 }
@@ -1086,7 +1090,8 @@ function scrollPadIntoView() {
     : $(`#activeSheet .swipe-row[data-ei="${numPad.ei}"][data-si="${numPad.si}"]`);
   if (!el) return;
   const br = body.getBoundingClientRect(), er = el.getBoundingClientRect();
-  const keypadH = ($('#numpad')?.offsetHeight || 280) + 24;
+  const tb = $('#timerBar');
+  const keypadH = ($('#numpad')?.offsetHeight || 280) + (tb && !tb.hidden ? tb.offsetHeight : 0) + 24;
   const limit = window.innerHeight - keypadH;
   if (er.bottom > limit - 8) body.scrollTop += (er.bottom - limit + 16);
   else if (er.top < br.top + 8) body.scrollTop -= (br.top + 8 - er.top);
@@ -1102,7 +1107,7 @@ function syncPadDisplay() {
   const inp = $(`#activeSheet .swipe-row[data-ei="${numPad.ei}"][data-si="${numPad.si}"] input[data-pad="${numPad.mode}"]`);
   if (inp) inp.value = numPad.text;
 }
-function commitPad(saveDraw) {
+function commitPad() {
   if (!numPad || !S.active) return;
   const A = S.active, ex = A.exercises[numPad.ei], s = ex.sets[numPad.si];
   if (!ex || !s) return;
@@ -1118,7 +1123,6 @@ function commitPad(saveDraw) {
     if (t >= 5) applyRest(numPad.ei, numPad.si, t, false);
   }
   save('active');
-  if (saveDraw) drawActive();
 }
 function onNumpadClick(e) {
   const b = e.target.closest('[data-k]'); if (!b || !numPad) return;
@@ -1131,7 +1135,7 @@ function onNumpadClick(e) {
   if (k === 'bs') {
     if (numPad.fresh) { numPad.text = ''; numPad.fresh = false; }
     else numPad.text = numPad.text.slice(0, -1);
-    syncPadDisplay(); commitPad(false); return;
+    syncPadDisplay(); commitPad(); return;
   }
   if (k === 'dot') {
     if (numPad.mode !== 'w') return;
@@ -1149,7 +1153,7 @@ function onNumpadClick(e) {
     }
   }
   syncPadDisplay();
-  if (numPad.mode !== 'time') commitPad(false);
+  if (numPad.mode !== 'time') commitPad();
 }
 function padStep(dir) {
   if (!numPad || numPad.mode === 'time') return;
@@ -1163,12 +1167,12 @@ function padStep(dir) {
     const next = Math.max(0, Math.round(cur + dir * 1));
     numPad.text = nfmt(next); numPad.fresh = true;
   }
-  syncPadDisplay(); commitPad(false);
+  syncPadDisplay(); commitPad();
 }
 function padNext() {
   if (!numPad) return;
-  commitPad(false);
-  if (numPad.mode === 'time') { closeNumpad(); drawActive(); return; }
+  commitPad();
+  if (numPad.mode === 'time') { closeNumpad(); return; }
   const A = S.active;
   if (numPad.mode === 'w') {
     openNumpad({ mode: 'r', ei: numPad.ei, si: numPad.si });
@@ -1211,7 +1215,6 @@ function onRpeClick(e) {
   numPad = keep;
   highlightPadField();
   const sheet = $('#activeSheet'); if (sheet) sheet.classList.add('pad-open');
-  $('#numpadScrim').classList.add('on');
   $('#numpad').classList.add('on');
 }
 function closeActive() {
@@ -1219,30 +1222,39 @@ function closeActive() {
   const el = $('#activeSheet'); if (el) el.remove(); updateBanner();
 }
 
-function startRest(sec) {
-  restTimer = { end: Date.now() + sec * 1000, total: sec };
+function startRest(sec, ei, si) {
+  S.active.restTimer = { end: Date.now() + sec * 1000, total: sec, ei, si };
+  save('active');
 }
-// Stop the running rest without beep/toast. Only clears if it belongs to the given set (ei/si).
-// Ad-hoc chip rests have no ei/si and are left alone. Returns true if stopped.
 function stopRestForSet(ei, si) {
-  if (!restTimer) return false;
-  if (restTimer.ei !== ei || restTimer.si !== si) return false;
-  restTimer = null;
+  const rt = S.active.restTimer;
+  if (!rt || rt.ei !== ei || rt.si !== si) return false;
+  S.active.restTimer = null;
   return true;
 }
 function endRest() {
-  restTimer = null;
+  S.active.restTimer = null;
+  save('active');
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   toast('휴식 끝! 다음 세트 💪');
 }
+function drawRestRows() {
+  const A = S.active, rt = A.restTimer;
+  for (const r of $$('#activeSheet .rest-row')) {
+    const ei = +r.dataset.rei, si = +r.dataset.rsi, ex = A.exercises[ei];
+    const running = !!rt && rt.ei === ei && rt.si === si;
+    const left = running ? Math.max(0, (rt.end - Date.now()) / 1000) : 0;
+    r.classList.toggle('running', running);
+    r.querySelector('i').style.width = running ? Math.min(100, left / rt.total * 100) + '%' : '0';
+    const editing = numPad && numPad.mode === 'time' && numPad.ei === ei && numPad.si === si;
+    if (!editing) r.querySelector('.rest-time').textContent = fmtClock(running ? Math.ceil(left) : restSec(ex, ex.sets[si]));
+  }
+}
 function drawTimer() {
   const tb = $('#timerBar'); if (!tb) return;
-  $$('#activeSheet .rest-row.running').forEach(r => { if (!restTimer || +r.dataset.rei !== restTimer.ei || +r.dataset.rsi !== restTimer.si) { r.classList.remove('running'); const i = r.querySelector('i'); if (i) i.style.width = '0'; const bt = r.querySelector('.rest-time'); const A = S.active; if (bt && A && A.exercises[+r.dataset.rei]) { const ex = A.exercises[+r.dataset.rei]; bt.textContent = fmtClock(restSec(ex, ex.sets[+r.dataset.rsi])); } } });
+  drawRestRows();
+  const restTimer = S.active.restTimer;
   if (!restTimer) { tb.hidden = true; tb.innerHTML = ''; return; }
-  {
-    const r = $(`#activeSheet .rest-row[data-rei="${restTimer.ei}"][data-rsi="${restTimer.si}"]`);
-    if (r) { const lf = Math.max(0, (restTimer.end - Date.now()) / 1000); r.classList.add('running'); r.querySelector('i').style.width = Math.max(0, Math.min(100, lf / restTimer.total * 100)) + '%'; const bt = r.querySelector('.rest-time'); if (bt) bt.textContent = fmtClock(Math.ceil(lf)); }
-  }
   tb.hidden = false;
   const left = (restTimer.end - Date.now()) / 1000;
   tb.innerHTML = `<button class="pill gray" data-a="rt-minus">−15</button><div class="prog" data-a="rt-set" title="탭해서 시간 설정"><i style="width:${Math.max(0, Math.min(100, left / restTimer.total * 100))}%"></i><b>휴식 ${fmtClock(Math.ceil(left))} <span style="font-weight:600;font-size:11px;opacity:.7">✎</span></b></div><button class="pill gray" data-a="rt-plus">+15</button><button class="pill" data-a="rt-skip">건너뛰기</button>`;
@@ -1250,8 +1262,9 @@ function drawTimer() {
 function tick() {
   if (!S.active) return;
   const c = $('#awClock'); if (c) c.textContent = fmtClock((Date.now() - S.active.startTs) / 1000);
-  if (restTimer) {
-    if (Date.now() >= restTimer.end) endRest();
+  const rt = S.active.restTimer;
+  if (rt) {
+    if (Date.now() >= rt.end) endRest();
     drawTimer();
   }
   updateBanner();
@@ -1260,7 +1273,7 @@ function updateBanner() {
   const b = $('#activeBanner');
   const show = S.active && !$('#activeSheet');
   if (!show) { if (!b.hidden) { b.hidden = true; $('#view').style.bottom = ''; } return; }
-  b.innerHTML = `<span>🏋️ ${esc(S.active.name)}</span><span class="t">${restTimer ? '휴식 ' + fmtClock(Math.ceil((restTimer.end - Date.now()) / 1000)) : fmtClock((Date.now() - S.active.startTs) / 1000)}</span>`;
+  b.innerHTML = `<span>🏋️ ${esc(S.active.name)}</span><span class="t">${S.active.restTimer ? '휴식 ' + fmtClock(Math.ceil((S.active.restTimer.end - Date.now()) / 1000)) : fmtClock((Date.now() - S.active.startTs) / 1000)}</span>`;
   if (b.hidden) { b.hidden = false; $('#view').style.bottom = `calc(var(--tabh) + 46px)`; }
 }
 function finishWorkout() {
@@ -1276,7 +1289,7 @@ function finishWorkout() {
   if (!w.exercises.length) { toast('저장할 세트가 없어요'); return; }
   S.workouts.push(w);
   if (A.tplId) { const t = S.templates.find(x => x.id === A.tplId); if (t) { t.lastUsed = w.start; save('templates'); } }
-  S.active = null; restTimer = null;
+  S.active = null;
   save('workouts', true); save('active', true);
   derive(); closeActive(); loadNext();
   const st = D.stats.get(w);
@@ -1650,7 +1663,7 @@ function bindBannerOpen(ban) {
   try { await loadAll(); } catch (e) { toast('저장소를 열 수 없어요: ' + e.message, 5000); }
   derive();
   go('profile');
-  if (S.active) resumeActive();
+  if (S.active) { normalizeActive(); resumeActive(); }
   bindBannerOpen($('#activeBanner'));
   setInterval(tick, 500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
