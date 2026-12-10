@@ -10,7 +10,7 @@ function idb() {
     r.onerror = () => rej(r.error);
   });
 }
-async function dbGet(k) { const d = await idb(); return new Promise((res, rej) => { const q = d.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function dbGetAll(keys) { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction('kv'), store = t.objectStore('kv'); const qs = keys.map(k => store.get(k)); t.oncomplete = () => res(qs.map(q => q.result)); t.onerror = () => rej(t.error); }); }
 async function dbSet(k, v) { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
 const KEYS = ['workouts', 'templates', 'customEx', 'bw', 'settings', 'active', 'sdsync'];
 const defaultSettings = () => ({ unit: 'kg', goal: 6, rest: 120, bwSrc: 'pm', name: '나', big3Goal: 0, exUnit: {}, dash: ['Squat (Barbell)', 'Bench Press (Barbell)', 'Deadlift (Barbell)', 'Sumo Deadlift (Barbell)', 'Overhead Press (Barbell)'] });
@@ -38,7 +38,8 @@ function normalizeActive() {
   if (A.restTimer && A.restTimer.end <= Date.now()) A.restTimer = null;
 }
 async function loadAll() {
-  for (const k of KEYS) { const v = await dbGet(k); if (v !== undefined) S[k] = v; }
+  const vals = await dbGetAll(KEYS);
+  KEYS.forEach((k, i) => { if (vals[i] !== undefined) S[k] = vals[i]; });
   if (normalizeLoaded()) await save('workouts', true);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
@@ -46,6 +47,9 @@ async function loadAll() {
 /* ================= helpers ================= */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const setText = (el, s) => { if (el.textContent !== s) el.textContent = s; };
+const debounce = (fn, ms) => { let t = 0; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const SEARCH_DEBOUNCE_MS = 80;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LB = StrongCSV.LB;
 const WD = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
@@ -70,7 +74,8 @@ function toU(kg, ex) { return unitOf(ex) === 'lb' ? kg / LB : kg; }
 function fromU(v, ex) { return unitOf(ex) === 'lb' ? v * LB : v; }
 function nfmt(x) { x = Math.round(x * 100) / 100; return Number.isInteger(x) ? String(x) : String(+x.toFixed(2)); }
 function fmtW(kg, ex) { return nfmt(toU(kg, ex)) + ' ' + unitOf(ex); }
-function fmtVol(kg) { const u = S.settings.unit; const v = u === 'lb' ? kg / LB : kg; return Math.round(v).toLocaleString('ko-KR') + ' ' + u; }
+const KO_INT = new Intl.NumberFormat('ko-KR'), KO_1DP = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
+function fmtVol(kg) { const u = S.settings.unit; const v = u === 'lb' ? kg / LB : kg; return KO_INT.format(Math.round(v)) + ' ' + u; }
 function fmtRm(kg, ex) { return Math.round(toU(kg, ex) * 2) / 2 + ' ' + unitOf(ex); }
 function e1rm(w, r) { if (!(w > 0) || !(r > 0)) return 0; return r === 1 ? w : w * (1 + r / 30); }
 function setLabel(s, ex) {
@@ -94,7 +99,8 @@ const ICON = {
   person: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.2"/><path d="M3.5 21c.6-4.6 4-7 8.5-7s7.9 2.4 8.5 7z"/></svg>',
 };
 
-let D = { byStart: [], exHist: {}, exMap: {}, best: {}, stats: new Map() };
+let D = { byStart: [], exHist: {}, exMap: {}, best: {}, stats: new Map(), memo: new Map() };
+function cached(key, compute) { if (!D.memo.has(key)) D.memo.set(key, compute()); return D.memo.get(key); }
 function exInfo(name) {
   return D.exMap[name] || { name, body: EXDB.guessBody(name), cat: EXDB.guessCategory(name, EXDB.guessBody(name)) };
 }
@@ -135,7 +141,7 @@ function derive() {
   for (const e of EXDB.SEED_LIST) exMap[e.name] = { ...e };
   for (const e of S.customEx) exMap[e.name] = { ...e, custom: true };
   for (const n in exHist) if (!exMap[n]) { const body = EXDB.guessBody(n); exMap[n] = { name: n, body, cat: EXDB.guessCategory(n, body), imported: true }; }
-  D = { byStart: asc.slice().reverse(), exHist, exMap, best, stats };
+  D = { byStart: asc.slice().reverse(), exHist, exMap, best, stats, memo: new Map() };
 }
 function lastPerformance(name, excludeId) {
   const h = D.exHist[name]; if (!h) return null;
@@ -196,7 +202,7 @@ const ChartTip = (() => {
   });
   return { clear };
 })();
-const numFmt = v => (Math.round(v * 10) / 10).toLocaleString('ko-KR', { maximumFractionDigits: 1 });
+const numFmt = v => KO_1DP.format(Math.round(v * 10) / 10);
 const tipAttr = (pts, b) => ` data-tip="${esc(JSON.stringify(pts))}" data-b="${b.join(',')}"`;
 function barChart(vals, labels, goal, tips) {
   const W = 340, H = 170, L = 6, R = 34, T = 10, B = 24;
@@ -253,8 +259,8 @@ function rangeBtns(key) {
   return `<div class="range">${RANGES.map(([k]) => `<button data-range="${esc(key)}" data-v="${k}" class="${cur === k ? 'on' : ''}">${k === 'ALL' ? '전체' : k === '1Y' ? '1년' : '3개월'}</button>`).join('')}</div>`;
 }
 function rangeFrom(key) { const r = RANGES.find(x => x[0] === (chartRange[key] || '1Y')); return r[1] ? Date.now() - r[1] * 864e5 : 0; }
-// One point per workout day: that day's own max Epley e1RM across all its sets (not a running all-time max).
-function dailyRm(name, from) {
+function dailyRm(name, from = 0) { return from ? dailyRmSince(name, from) : cached('dailyRm|' + name, () => dailyRmSince(name, 0)); }
+function dailyRmSince(name, from) {
   const h = D.exHist[name] || []; const byDay = new Map();
   for (const e of h) {
     if (!e.rm || +e.date < (from || 0)) continue;
@@ -269,6 +275,7 @@ function prPoints(name, from) { return dailyRm(name, from).map(d => ({ x: d.date
 let TAB = 'profile';
 function go(tab) {
   TAB = tab;
+  histLimit = HIST_FIRST;
   $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   render();
   $('#view').scrollTop = 0;
@@ -332,17 +339,23 @@ function renderProfile(v) {
 
 const SQUAT = 'Squat (Barbell)', BENCH = 'Bench Press (Barbell)', DEAD = 'Deadlift (Barbell)', SUMO = 'Sumo Deadlift (Barbell)';
 const CUR_WINDOW = 92 * 864e5;
-function liftBest(name, at = Date.now()) {
-  let cur = 0, best = 0;
-  for (const d of dailyRm(name, 0)) { if (+d.date > at) break; if (d.rm > best) best = d.rm; if (+d.date >= at - CUR_WINDOW && d.rm > cur) cur = d.rm; }
-  const logged = (D.exHist[name] || []).filter(x => x.ex.sets.length && +x.date <= at);
-  return { cur, best, lastDay: logged.length ? dayKey(logged[logged.length - 1].date) : '' };
+function liftBestAscending(name) {
+  const days = dailyRm(name), hist = D.exHist[name] || [];
+  let i = 0, best = 0, j = 0, lastLogged = null;
+  return at => {
+    for (; i < days.length && +days[i].date <= at; i++) if (days[i].rm > best) best = days[i].rm;
+    let cur = 0;
+    for (let k = i - 1; k >= 0 && +days[k].date >= at - CUR_WINDOW; k--) if (days[k].rm > cur) cur = days[k].rm;
+    for (; j < hist.length && +hist[j].date <= at; j++) if (hist[j].ex.sets.length) lastLogged = hist[j].date;
+    return { cur, best, lastDay: lastLogged ? dayKey(lastLogged) : '' };
+  };
 }
-function deadliftAt(at = Date.now()) {
-  const dl = { name: DEAD, label: '데드', ...liftBest(DEAD, at) }, su = { name: SUMO, label: '데드(스모)', ...liftBest(SUMO, at) };
+function liftBest(name, at = Date.now()) { return liftBestAscending(name)(at); }
+function pickDeadlift(dl, su) {
   if (su.lastDay !== dl.lastDay) return su.lastDay > dl.lastDay ? su : dl;
   return su.cur > dl.cur ? su : dl;
 }
+function deadliftAt(at = Date.now()) { return pickDeadlift({ name: DEAD, label: '데드', ...liftBest(DEAD, at) }, { name: SUMO, label: '데드(스모)', ...liftBest(SUMO, at) }); }
 function r05u(kg, ex) { return Math.round(toU(kg, ex) * 2) / 2; }
 /** Scale three positive numbers so they sum to exactly `total`, each on a 0.5 grid. */
 function scaleThreeTo(total, a, b, c) {
@@ -372,12 +385,15 @@ function big3Targets() {
     byName: { [SQUAT]: parts[0], [BENCH]: parts[1], [dead.name]: parts[2] },
   };
 }
-function big3Series() {
-  const days = [...new Set([SQUAT, BENCH, DEAD, SUMO].flatMap(n => dailyRm(n, 0).map(d => dayKey(d.date))))].sort();
+function big3Series() { return cached('big3Series|' + S.settings.unit, big3SeriesScan); }
+function big3SeriesScan() {
+  const lifts = [SQUAT, BENCH, DEAD, SUMO];
+  const [sq, bp, dl, su] = lifts.map(liftBestAscending);
+  const days = [...new Set(lifts.flatMap(n => dailyRm(n).map(d => dayKey(d.date))))].sort();
   const out = [];
   for (const k of days) {
     const t = +pd(k + 'T23:59:59');
-    const cur = [liftBest(SQUAT, t).cur, liftBest(BENCH, t).cur, deadliftAt(t).cur];
+    const cur = [sq(t).cur, bp(t).cur, pickDeadlift(dl(t), su(t)).cur];
     if (cur.some(v => !v)) continue;
     out.push({ x: pd(k + 'T12:00:00'), y: cur.reduce((a, v) => a + r05u(v), 0) });
   }
@@ -423,10 +439,11 @@ function big3Card() {
 }
 
 /* ================= history ================= */
-let histMode = 'list', calMonth = null, calSel = null, histLimit = 40;
-function workoutCard(w) {
+const HIST_FIRST = 40, HIST_PAGE = 60;
+let histMode = 'list', calMonth = null, calSel = null, histLimit = HIST_FIRST;
+function workoutCard(w, offscreen) {
   const st = D.stats.get(w), d = st.date;
-  return `<div class="card" data-act="w-detail" data-id="${w.id}">
+  return `<div class="card${offscreen ? ' offscreen' : ''}" data-act="w-detail" data-id="${w.id}">
     <div class="between"><h3 style="font-size:17px">${esc(w.name)}</h3><button class="dots" data-act="w-menu" data-id="${w.id}">•••</button></div>
     <div class="sub" style="font-weight:600;color:#555">${fmtDateK(d, d.getFullYear() !== new Date().getFullYear())}</div>
     <div class="stat-row"><span>${ICON.clock}${fmtDur(w.duration)}</span><span>${ICON.weight}${fmtVol(st.vol)}</span><span>${ICON.trophy}${st.prs} PR</span></div>
@@ -439,20 +456,30 @@ function renderHistory(v) {
   let html = `<div class="topbar"><div class="l"></div><div class="r"><div class="seg"><button data-act="hmode" data-v="list" class="${histMode === 'list' ? 'on' : ''}">목록</button><button data-act="hmode" data-v="cal" class="${histMode === 'cal' ? 'on' : ''}">캘린더</button></div></div></div><h1 class="big">이력</h1>`;
   if (!list.length) { v.innerHTML = html + `<div class="empty">워크아웃 기록이 없어요.</div>`; return; }
   if (histMode === 'cal') { v.innerHTML = html + calendarHtml(); return; }
-  let lastM = '', i = 0;
-  for (const w of list) {
-    if (i >= histLimit) break;
-    const d = D.stats.get(w).date; const m = `${d.getFullYear()}년 ${d.getMonth() + 1}월`;
+  v.innerHTML = html + historyCards(list, 0, histLimit);
+  loadMoreOnScroll(v);
+}
+function monthOf(w) { const d = D.stats.get(w).date; return `${d.getFullYear()}년 ${d.getMonth() + 1}월`; }
+function historyCards(list, from, to) {
+  let html = '', lastM = from ? monthOf(list[from - 1]) : '';
+  for (const w of list.slice(from, to)) {
+    const m = monthOf(w);
     if (m !== lastM) { html += `<div class="month-h">${m}</div>`; lastM = m; }
-    html += workoutCard(w); i++;
+    html += workoutCard(w, from > 0);
   }
-  if (histLimit < list.length) html += `<div id="more" class="empty small">불러오는 중…</div>`;
-  v.innerHTML = html;
-  const more = $('#more');
-  if (more) {
-    const io = new IntersectionObserver(es => { if (es[0].isIntersecting) { io.disconnect(); const st = v.scrollTop; histLimit += 60; renderHistory(v); v.scrollTop = st; } }, { root: v, rootMargin: '600px' });
-    io.observe(more);
-  }
+  if (to < list.length) html += `<div id="more" class="empty small">불러오는 중…</div>`;
+  return html;
+}
+function loadMoreOnScroll(v) {
+  const more = $('#more', v); if (!more) return;
+  const io = new IntersectionObserver(es => {
+    if (!es[0].isIntersecting || !more.isConnected) return;
+    io.disconnect(); more.remove();
+    const from = histLimit; histLimit += HIST_PAGE;
+    v.insertAdjacentHTML('beforeend', historyCards(D.byStart, from, histLimit));
+    loadMoreOnScroll(v);
+  }, { root: v, rootMargin: '600px' });
+  io.observe(more);
 }
 function calendarHtml() {
   const now = new Date();
@@ -819,29 +846,42 @@ function deleteSet(ei, si) {
   const rt = A.restTimer;
   if (!stopRestForSet(ei, si) && rt && rt.ei === ei && rt.si > si) rt.si--;
   ex.sets.splice(si, 1);
-  save('active'); drawActive();
+  save('active'); drawExercise(ei);
   toastAction('세트 삭제됨', '실행 취소', () => {
     const ex2 = S.active && S.active.exercises[snap.ei];
     if (!ex2 || ex2.name !== snap.name) return toast('실행 취소할 수 없어요');
     const at = Math.min(snap.si, ex2.sets.length), rt2 = S.active.restTimer;
     ex2.sets.splice(at, 0, snap.set);
     if (rt2 && rt2.ei === snap.ei && rt2.si >= at) rt2.si++;
-    save('active'); drawActive(); toast('삭제 취소됨');
+    save('active'); drawExercise(snap.ei); toast('삭제 취소됨');
   }, 4000);
 }
 function normalIndex(sets, si) { let n = 0; for (let i = 0; i <= si; i++) if (sets[i].type !== 'W') n++; return n; }
 function drawActive() {
   const list = $('#activeSheet .aw-list'); if (!list) return; const A = S.active;
-  const next = nextOpenSet();
   list.innerHTML = `${A.exercises.length ? '' : '<div class="empty small">아래 “운동 추가”를 눌러 시작하세요</div>'}
-    ${A.exercises.map((e, ei) => {
-      const lp = lastPerformance(e.name); const u = unitOf(e.name);
-      return `<div class="aw-ex"><div class="between"><button class="name" data-a="exinfo" data-ei="${ei}" style="text-align:left">${esc(e.name)}</button><button class="dots" data-a="exmenu" data-ei="${ei}">•••</button></div>
+    ${A.exercises.map(exerciseHtml).join('')}`;
+  afterActiveDraw();
+}
+function drawExercise(ei) {
+  $$('#activeSheet .aw-list > .aw-ex')[ei].outerHTML = exerciseHtml(S.active.exercises[ei], ei);
+  afterActiveDraw();
+}
+function afterActiveDraw() {
+  const next = nextOpenSet();
+  for (const r of $$('#activeSheet .swipe-row.next')) r.classList.remove('next');
+  if (next) $(`#activeSheet .swipe-row[data-ei="${next.ei}"][data-si="${next.si}"]`).classList.add('next');
+  drawTimer();
+  if (numPad) highlightPadField();
+}
+function exerciseHtml(e, ei) {
+  const lp = lastPerformance(e.name); const u = unitOf(e.name);
+  return `<div class="aw-ex"><div class="between"><button class="name" data-a="exinfo" data-ei="${ei}" style="text-align:left">${esc(e.name)}</button><button class="dots" data-a="exmenu" data-ei="${ei}">•••</button></div>
       <div class="sets-head"><span>세트</span><span>이전</span><span>${u}</span><span>렙</span><span>✓</span></div>
       ${e.sets.map((s, si) => {
-        const p = lp && lp.ex.sets[si];
-        const ph = p ? p : (s.pw || s.pr ? { w: s.pw, r: s.pr } : null);
-        return `<div class="swipe-row${next && next.s === s ? ' next' : ''}" data-ei="${ei}" data-si="${si}"><div class="swipe-actions"><button type="button" class="swipe-del" data-a="delset">삭제</button></div>
+    const p = lp && lp.ex.sets[si];
+    const ph = p ? p : (s.pw || s.pr ? { w: s.pw, r: s.pr } : null);
+    return `<div class="swipe-row" data-ei="${ei}" data-si="${si}"><div class="swipe-actions"><button type="button" class="swipe-del" data-a="delset">삭제</button></div>
         <div class="swipe-front ${s.done ? 'done' : ''}"><div class="swipe-cols">
           <button class="stype ${s.type}" data-a="stype">${s.type === 'n' ? normalIndex(e.sets, si) : s.type}</button>
           <div class="prev">${p ? `<button type="button" class="prev-btn" data-a="useprev">${esc(p.w ? nfmt(toU(p.w, e.name)) + ' × ' + nfmt(p.r) : nfmt(p.r) + '렙')}</button>` : '—'}</div>
@@ -850,11 +890,8 @@ function drawActive() {
           <button class="check" data-a="check" ${s.rpe ? `title="RPE ${s.rpe}"` : ''}>${ICON.check}${s.rpe ? `<span class="rpe-dot">${s.rpe}</span>` : ''}</button>
         </div></div></div>
         <div class="rest-row ${s.done ? 'past' : ''}" data-rei="${ei}" data-rsi="${si}"><div class="rest-line"><i></i><button type="button" class="rest-time" data-a="restedit">${fmtClock(restSec(e, s))}</button></div></div>`;
-      }).join('')}
+  }).join('')}
       <button class="btn gray" style="padding:8px;font-size:15px;margin-top:4px" data-a="addset" data-ei="${ei}">＋ 세트 추가</button></div>`;
-    }).join('')}`;
-  drawTimer();
-  if (numPad) highlightPadField();
 }
 function bindTapGuard(root) {
   const STATE_CHANGING = new Set(['check', 'addset', 'stype', 'delset']);
@@ -911,11 +948,11 @@ function activeClick(e) {
       s.done = false;
       stopRestForSet(ei, si);
     }
-    save('active'); drawActive(); return;
+    save('active'); drawExercise(ei); return;
   }
-  if (a === 'stype') { const order = ['n', 'W', 'D', 'F']; const s = ex.sets[si]; s.type = order[(order.indexOf(s.type) + 1) % 4]; save('active'); drawActive(); return; }
+  if (a === 'stype') { const order = ['n', 'W', 'D', 'F']; const s = ex.sets[si]; s.type = order[(order.indexOf(s.type) + 1) % 4]; save('active'); drawExercise(+tr.dataset.ei); return; }
   if (a === 'delset') { deleteSet(tr ? +tr.dataset.ei : +b.closest('.swipe-row').dataset.ei, si); return; }
-  if (a === 'addset') { const last = ex.sets[ex.sets.length - 1]; ex.sets.push({ w: '', r: '', type: 'n', done: false, pw: last ? (last.w === '' ? last.pw : last.w) : 0, pr: last ? (last.r === '' ? last.pr : last.r) : 0 }); save('active'); drawActive(); return; }
+  if (a === 'addset') { const last = ex.sets[ex.sets.length - 1]; ex.sets.push({ w: '', r: '', type: 'n', done: false, pw: last ? (last.w === '' ? last.pw : last.w) : 0, pr: last ? (last.r === '' ? last.pr : last.r) : 0 }); save('active'); drawExercise(+b.dataset.ei); return; }
   if (a === 'addex') { pickExercise(names => { for (const n of names) { const lp = lastPerformance(n); const sets = lp ? lp.ex.sets.map(s => ({ w: '', r: '', type: s.type, done: false })) : [{ w: '', r: '', type: 'n', done: false }]; A.exercises.push({ name: n, sets, rest: lastRestOf(n) || undefined }); } save('active'); drawActive(); }); return; }
   if (a === 'exinfo') { exDetail(ex.name, true); return; }
   if (a === 'rt-set') { closeNumpad(); if (!A.restTimer) return; const left = Math.max(30, Math.round((A.restTimer.end - Date.now()) / 15000) * 15); pickRest('남은 휴식 시간 설정', left, t => { const rt = S.active && S.active.restTimer; if (rt) { rt.end = Date.now() + t * 1000; rt.total = t; save('active'); drawTimer(); } }); return; }
@@ -1282,7 +1319,7 @@ function drawRestRows() {
     r.classList.toggle('running', running);
     r.querySelector('i').style.width = running ? Math.min(100, left / rt.total * 100) + '%' : '0';
     const editing = numPad && numPad.mode === 'time' && numPad.ei === ei && numPad.si === si;
-    if (!editing) r.querySelector('.rest-time').textContent = fmtClock(running ? Math.ceil(left) : restSec(ex, ex.sets[si]));
+    if (!editing) setText(r.querySelector('.rest-time'), fmtClock(running ? Math.ceil(left) : restSec(ex, ex.sets[si])));
   }
 }
 function drawTimer() {
@@ -1292,11 +1329,11 @@ function drawTimer() {
   tb.hidden = !restTimer; if (!restTimer) return;
   const left = (restTimer.end - Date.now()) / 1000;
   tb.querySelector('.prog i').style.width = Math.max(0, Math.min(100, left / restTimer.total * 100)) + '%';
-  tb.querySelector('.rt-left').textContent = '휴식 ' + fmtClock(Math.ceil(left));
+  setText(tb.querySelector('.rt-left'), '휴식 ' + fmtClock(Math.ceil(left)));
 }
 function tick() {
-  if (!S.active) return;
-  const c = $('#awClock'); if (c) c.textContent = fmtClock((Date.now() - S.active.startTs) / 1000);
+  if (!S.active || document.hidden) return;
+  const c = $('#awClock'); if (c) setText(c, fmtClock((Date.now() - S.active.startTs) / 1000));
   const rt = S.active.restTimer;
   if (rt) {
     if (Date.now() >= rt.end) endRest();
@@ -1339,7 +1376,8 @@ function finishWorkout() {
 
 /* ================= exercises ================= */
 let exQuery = '', exBody = '', exCat = '';
-function allExercises() { return Object.values(D.exMap).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })); }
+const byNameEnBase = new Intl.Collator('en', { sensitivity: 'base' }), byNameDefault = new Intl.Collator();
+function allExercises() { return cached('allExercises', () => Object.values(D.exMap).sort((a, b) => byNameEnBase.compare(a.name, b.name))); }
 function matchingEx(q, body, cat) { return allExercises().filter(e => (!q || e.name.toLowerCase().includes(q)) && (!body || e.body === body) && (!cat || e.cat === cat)); }
 function filteredEx() { return matchingEx(exQuery.trim().toLowerCase(), exBody, exCat); }
 function letterOf(n) { return /[A-Z]/i.test(n[0]) ? n[0].toUpperCase() : '#'; }
@@ -1367,7 +1405,7 @@ function renderExercises(v) {
   <div class="ex-list">${exListHtml(list)}</div>
   <div class="az">${letters.map(l => `<a data-az="${l}">${l}</a>`).join('')}</div>`;
   const qi = $('.ex-q', v);
-  qi.addEventListener('input', () => { exQuery = qi.value; $('.ex-list', v).innerHTML = exListHtml(filteredEx()); });
+  qi.addEventListener('input', debounce(() => { exQuery = qi.value; $('.ex-list', v).innerHTML = exListHtml(filteredEx()); }, SEARCH_DEBOUNCE_MS));
   $('.f-body', v).addEventListener('change', e => { exBody = e.target.value; renderExercises(v); });
   $('.f-cat', v).addEventListener('change', e => { exCat = e.target.value; renderExercises(v); });
 }
@@ -1457,11 +1495,13 @@ function pickExercise(cb, single) {
   const draw = () => {
     const q = $('.pq', m).value.trim().toLowerCase(), b = $('.f-body', m).value, c = $('.f-cat', m).value;
     const list = matchingEx(q, b, c);
-    if (!q) list.sort((x, y) => ((D.exHist[y.name] || []).length - (D.exHist[x.name] || []).length) || x.name.localeCompare(y.name));
+    if (!q) list.sort((x, y) => ((D.exHist[y.name] || []).length - (D.exHist[x.name] || []).length) || byNameDefault.compare(x.name, y.name));
     $('.plist', m).innerHTML = exListHtml(list.slice(0, 300), true);
     $$('.plist .ex-item', m).forEach(x => { if (sel.has(x.dataset.name)) x.style.background = 'var(--blue-l)'; });
   };
-  m.addEventListener('input', draw); m.addEventListener('change', e => { if (e.target.tagName === 'SELECT') draw(); }); // not on search blur: re-render would swallow the tap
+  const drawSoon = debounce(draw, SEARCH_DEBOUNCE_MS);
+  m.addEventListener('input', e => { if (e.target.classList.contains('pq')) drawSoon(); });
+  m.addEventListener('change', e => { if (e.target.tagName === 'SELECT') draw(); }); // not on search blur: re-render would swallow the tap
   m.addEventListener('click', e => {
     const it = e.target.closest('[data-pick]');
     if (it) { const n = it.dataset.name; if (single) { closeTopModal(); cb([n]); return; } sel.has(n) ? sel.delete(n) : sel.add(n); it.style.background = sel.has(n) ? 'var(--blue-l)' : ''; $('.padd', m).textContent = sel.size ? `추가 (${sel.size})` : '추가'; }
