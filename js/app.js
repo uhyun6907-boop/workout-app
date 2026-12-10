@@ -44,7 +44,6 @@ async function loadAll() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
 
-/* ================= helpers ================= */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const setText = (el, s) => { if (el.textContent !== s) el.textContent = s; };
@@ -143,15 +142,12 @@ function derive() {
   for (const n in exHist) if (!exMap[n]) { const body = EXDB.guessBody(n); exMap[n] = { name: n, body, cat: EXDB.guessCategory(n, body), imported: true }; }
   D = { byStart: asc.slice().reverse(), exHist, exMap, best, stats, memo: new Map() };
 }
-function lastPerformance(name, excludeId) {
-  const h = D.exHist[name]; if (!h) return null;
-  for (let i = h.length - 1; i >= 0; i--) if (h[i].w.id !== excludeId) return h[i];
-  return null;
+function lastPerformance(name) {
+  const h = D.exHist[name];
+  return h ? h[h.length - 1] : null;
 }
 
-/* ================= charts (SVG) ================= */
-// Touch/mouse scrubbing: finger on a chart shows the nearest point (guide line + dot + bubble).
-const ChartTip = (() => {
+(function chartScrubTip() {
   const NS = 'http://www.w3.org/2000/svg';
   let cur = null, hideT = 0, touch = null;
   const el = (n, a) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
@@ -164,7 +160,7 @@ const ChartTip = (() => {
     cur = svg;
     const r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal, sx = (clientX - r.left) * vb.width / r.width;
     let best = pts[0]; for (const p of pts) if (Math.abs(p[0] - sx) < Math.abs(best[0] - sx)) best = p;
-    const [x, y, text] = best, [L, T, R, B] = svg.dataset.b.split(',').map(Number);
+    const [x, y, text] = best, [, T, , B] = svg.dataset.b.split(',').map(Number);
     let g = svg.querySelector('g.tip'); if (g) g.remove();
     g = el('g', { class: 'tip', 'pointer-events': 'none' });
     g.append(el('line', { x1: x, x2: x, y1: T - 4, y2: B, stroke: '#1C1C1E', 'stroke-width': 1, 'stroke-dasharray': '3 3', opacity: .45 }));
@@ -200,7 +196,6 @@ const ChartTip = (() => {
     if (touch) return; const svg = chartOf(e);
     if (svg) show(svg, e.clientX); else if (cur) clear();
   });
-  return { clear };
 })();
 const numFmt = v => KO_1DP.format(Math.round(v * 10) / 10);
 const tipAttr = (pts, b) => ` data-tip="${esc(JSON.stringify(pts))}" data-b="${b.join(',')}"`;
@@ -271,7 +266,6 @@ function dailyRmSince(name, from) {
 }
 function prPoints(name, from) { return dailyRm(name, from).map(d => ({ x: d.date, y: toU(d.rm, name) })); }
 
-/* ================= navigation ================= */
 let TAB = 'profile';
 function go(tab) {
   TAB = tab;
@@ -286,13 +280,11 @@ function render() {
   updateBanner();
 }
 
-/* ================= profile ================= */
 function weekStart(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); const dow = (x.getDay() + 6) % 7; x.setDate(x.getDate() - dow); return x; }
 function renderProfile(v) {
   const n = S.workouts.length;
   const ws0 = weekStart(new Date());
   const weeks = []; for (let i = 7; i >= 0; i--) { const d = new Date(ws0); d.setDate(d.getDate() - 7 * i); weeks.push(d); }
-  // count distinct workout DAYS (local date) per week; 2 workouts on one day = 1
   const daySets = weeks.map(() => new Set());
   for (const w of S.workouts) { const d = D.stats.get(w).date; const idx = Math.round((weekStart(d) - weeks[0]) / (7 * 864e5)); if (idx >= 0 && idx < 8) daySets[idx].add(dayKey(d)); }
   const counts = daySets.map(x => x.size);
@@ -355,7 +347,7 @@ function pickDeadlift(dl, su) {
   if (su.lastDay !== dl.lastDay) return su.lastDay > dl.lastDay ? su : dl;
   return su.cur > dl.cur ? su : dl;
 }
-function deadliftAt(at = Date.now()) { return pickDeadlift({ name: DEAD, label: '데드', ...liftBest(DEAD, at) }, { name: SUMO, label: '데드(스모)', ...liftBest(SUMO, at) }); }
+function deadliftAt() { return pickDeadlift({ name: DEAD, label: '데드', ...liftBest(DEAD) }, { name: SUMO, label: '데드(스모)', ...liftBest(SUMO) }); }
 function r05u(kg, ex) { return Math.round(toU(kg, ex) * 2) / 2; }
 /** Scale three positive numbers so they sum to exactly `total`, each on a 0.5 grid. */
 function scaleThreeTo(total, a, b, c) {
@@ -438,7 +430,6 @@ function big3Card() {
     </div>${goalRow}</div>`;
 }
 
-/* ================= history ================= */
 const HIST_FIRST = 40, HIST_PAGE = 60;
 let histMode = 'list', calMonth = null, calSel = null, histLimit = HIST_FIRST;
 function workoutCard(w, offscreen) {
@@ -520,7 +511,6 @@ function workoutMenu(id) {
 }
 
 
-/* ================= start / templates ================= */
 function tplLast(t) {
   let last = t.lastUsed ? pd(t.lastUsed) : null;
   for (const w of D.byStart) { if (w.name === t.name) { const d = D.stats.get(w).date; if (!last || d > last) last = d; break; } }
@@ -616,7 +606,6 @@ function templatesFromHistory() {
   save('templates'); return n;
 }
 
-/* ================= active workout ================= */
 function startWorkout(from, prefill) {
   if (S.active) { if (!confirm('진행 중인 워크아웃이 있어요. 취소하고 새로 시작할까요?')) { openActive(); return; } }
   const exs = from ? from.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: prefill ? s.w : '', r: prefill ? s.r : '', pw: s.w || 0, pr: s.r || 0, type: s.type || 'n', done: false })) })) : [];
@@ -671,7 +660,6 @@ function resumeActive() {
   const row = next && $(`#activeSheet .swipe-row[data-ei="${next.ei}"][data-si="${next.si}"]`);
   if (row) row.scrollIntoView({ block: 'center' });
 }
-// Swipe-down to minimize (iOS sheet style). Starts from handle/header, or from body only when scrolled to top.
 function bindSheetDrag(el) {
   let drag = null;
   const pt = e => e.touches ? e.touches[0] : e;
@@ -688,7 +676,7 @@ function bindSheetDrag(el) {
     const t = pt(e);
     if (t.clientX < 20) return; // ignore iOS left-edge back gesture
     const kind = canStart(e.target); if (!kind) return;
-    drag = { y0: t.clientY, x0: t.clientX, dy: 0, t0: Date.now(), mode: kind === 'head' ? 'armed' : 'pending', pointerId: e.pointerId };
+    drag = { y0: t.clientY, x0: t.clientX, dy: 0, t0: Date.now(), mode: kind === 'head' ? 'armed' : 'pending' };
     if (e.pointerId != null && el.setPointerCapture) try { el.setPointerCapture(e.pointerId); } catch (err) {}
   };
   const move = e => {
@@ -713,7 +701,7 @@ function bindSheetDrag(el) {
   };
   const finish = () => {
     if (!drag) return;
-    const dy = drag.dy, dt = Math.max(1, Date.now() - drag.t0), vel = dy / dt; // px/ms
+    const dy = drag.dy, dt = Math.max(1, Date.now() - drag.t0), vel = dy / dt;
     const H = window.innerHeight;
     const dismiss = dy > H * 0.25 || (dy > 80 && vel > 0.55);
     const body = el.querySelector('.fbody'); if (body) body.style.overflow = '';
@@ -745,11 +733,10 @@ function bindSheetDrag(el) {
   el.addEventListener('pointerup', e => { if (e.pointerType === 'touch') return; finish(); });
   el.addEventListener('pointercancel', e => { if (e.pointerType === 'touch') return; cancel(); });
 }
-// Swipe-left to delete a set (iOS Mail / Strong style)
 function bindSetSwipe(root) {
   if (root._setSwipeBound) return; root._setSwipeBound = true;
   let drag = null, openEl = null;
-  const ACTION = 84; // revealed delete width
+  const DELETE_REVEAL_PX = 84;
   const front = el => el && el.querySelector('.swipe-front');
   const closeOpen = () => {
     if (!openEl) return;
@@ -778,8 +765,7 @@ function bindSetSwipe(root) {
     if (openEl && openEl !== row) closeOpen();
     drag = {
       row, ei: +row.dataset.ei, si: +row.dataset.si, x0: t.clientX, y0: t.clientY, dx: 0, rawDx: 0, mode: 'pending', t0: Date.now(),
-      base: openEl === row ? -ACTION : 0,
-      fromInput: !!(e.target.closest && e.target.closest('input, textarea'))
+      base: openEl === row ? -DELETE_REVEAL_PX : 0
     };
   };
   const onMove = e => {
@@ -790,14 +776,13 @@ function bindSetSwipe(root) {
     if (drag.mode === 'pending') {
       // vertical wins → let the list/sheet scroll
       if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) { drag = null; return; }
-      // horizontal lock (including starts on kg/reps inputs)
       if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) lockSwipe();
       else return;
     }
     if (drag.mode !== 'swipe') return;
     if (e.cancelable) e.preventDefault();
     drag.rawDx = Math.min(0, drag.base + dx);
-    drag.dx = Math.max(-ACTION * 1.35, drag.rawDx);
+    drag.dx = Math.max(-DELETE_REVEAL_PX * 1.35, drag.rawDx);
     const f = front(drag.row); if (f) f.style.transform = `translateX(${drag.dx}px)`;
   };
   const settle = (cancelled) => {
@@ -810,7 +795,7 @@ function bindSetSwipe(root) {
     const dt = Math.max(1, Date.now() - t0), vel = Math.abs(rawDx) / dt;
     f.style.transition = 'transform .22s cubic-bezier(.2,.85,.25,1)';
     const rowW = row.getBoundingClientRect().width;
-    if (!cancelled && (rawDx < -rowW * 0.5 || (rawDx < -ACTION * 1.15 && vel > 0.55))) {
+    if (!cancelled && (rawDx < -rowW * 0.5 || (rawDx < -DELETE_REVEAL_PX * 1.15 && vel > 0.55))) {
       f.style.transform = `translateX(${-rowW}px)`;
       setTimeout(() => {
         if (!row.isConnected) return;
@@ -818,11 +803,11 @@ function bindSetSwipe(root) {
         else deleteSet(ei, si);
       }, 180);
       openEl = null;
-    } else if (!cancelled && dx < -ACTION * 0.35) {
-      f.style.transform = `translateX(${-ACTION}px)`;
+    } else if (!cancelled && dx < -DELETE_REVEAL_PX * 0.35) {
+      f.style.transform = `translateX(${-DELETE_REVEAL_PX}px)`;
       row.classList.add('open'); openEl = row;
     } else {
-      f.style.transform = row.classList.contains('open') ? `translateX(${-ACTION}px)` : '';
+      f.style.transform = row.classList.contains('open') ? `translateX(${-DELETE_REVEAL_PX}px)` : '';
       if (!row.classList.contains('open') && openEl === row) openEl = null;
     }
   };
@@ -853,6 +838,7 @@ function deleteSet(ei, si) {
     const at = Math.min(snap.si, ex2.sets.length), rt2 = S.active.restTimer;
     ex2.sets.splice(at, 0, snap.set);
     if (rt2 && rt2.ei === snap.ei && rt2.si >= at) rt2.si++;
+    if (numPad && numPad.ei === snap.ei && numPad.si >= at) numPad.si++;
     save('active'); drawExercise(snap.ei); toast('삭제 취소됨');
   }, 4000);
 }
@@ -864,7 +850,8 @@ function drawActive() {
   afterActiveDraw();
 }
 function drawExercise(ei) {
-  $$('#activeSheet .aw-list > .aw-ex')[ei].outerHTML = exerciseHtml(S.active.exercises[ei], ei);
+  const list = $('#activeSheet .aw-list'); if (!list) return;
+  list.children[ei].outerHTML = exerciseHtml(S.active.exercises[ei], ei);
   afterActiveDraw();
 }
 function afterActiveDraw() {
@@ -914,15 +901,8 @@ function bindTapGuard(root) {
 }
 function activeInput(e) {
   const A = S.active;
-  if (e.target.classList.contains('aw-name')) { A.name = e.target.value; save('active'); return; }
-  if (e.target.classList.contains('aw-note')) { A.note = e.target.value; save('active'); return; }
-  const tr = e.target.closest('[data-ei][data-si]'); if (!tr) return;
-  const ex = A.exercises[+tr.dataset.ei], s = ex.sets[+tr.dataset.si];
-  const raw = e.target.value.replace(',', '.');
-  const val = raw === '' ? '' : parseFloat(raw);
-  if (e.target.dataset.f === 'w') s.w = val === '' || isNaN(val) ? '' : fromU(val, ex.name);
-  else s.r = val === '' || isNaN(val) ? '' : val;
-  save('active');
+  if (e.target.classList.contains('aw-name')) { A.name = e.target.value; save('active'); }
+  if (e.target.classList.contains('aw-note')) { A.note = e.target.value; save('active'); }
 }
 function activeClick(e) {
   const b = e.target.closest('[data-a]'); if (!b) return;
@@ -951,7 +931,7 @@ function activeClick(e) {
     save('active'); drawExercise(ei); return;
   }
   if (a === 'stype') { const order = ['n', 'W', 'D', 'F']; const s = ex.sets[si]; s.type = order[(order.indexOf(s.type) + 1) % 4]; save('active'); drawExercise(+tr.dataset.ei); return; }
-  if (a === 'delset') { deleteSet(tr ? +tr.dataset.ei : +b.closest('.swipe-row').dataset.ei, si); return; }
+  if (a === 'delset') { deleteSet(+tr.dataset.ei, si); return; }
   if (a === 'addset') { const last = ex.sets[ex.sets.length - 1]; ex.sets.push({ w: '', r: '', type: 'n', done: false, pw: last ? (last.w === '' ? last.pw : last.w) : 0, pr: last ? (last.r === '' ? last.pr : last.r) : 0 }); save('active'); drawExercise(+b.dataset.ei); return; }
   if (a === 'addex') { pickExercise(names => { for (const n of names) { const lp = lastPerformance(n); const sets = lp ? lp.ex.sets.map(s => ({ w: '', r: '', type: s.type, done: false })) : [{ w: '', r: '', type: 'n', done: false }]; A.exercises.push({ name: n, sets, rest: lastRestOf(n) || undefined }); } save('active'); drawActive(); }); return; }
   if (a === 'exinfo') { exDetail(ex.name, true); return; }
@@ -963,10 +943,12 @@ function activeClick(e) {
      <button class="menu-item" data-m="replace">운동 교체</button><button class="menu-item danger" data-m="remove">운동 삭제</button>`, { bottom: true, nested: true });
     m.addEventListener('click', ev => {
       const k = ev.target.closest('[data-m]'); if (!k) return; const op = k.dataset.m;
+      const rt = A.restTimer, restEx = rt && A.exercises[rt.ei];
       if (op === 'up' && ei > 0) [A.exercises[ei - 1], A.exercises[ei]] = [A.exercises[ei], A.exercises[ei - 1]];
       if (op === 'down' && ei < A.exercises.length - 1) [A.exercises[ei + 1], A.exercises[ei]] = [A.exercises[ei], A.exercises[ei + 1]];
       if (op === 'remove') A.exercises.splice(ei, 1);
       if (op === 'replace') { closeTopModal(); pickExercise(n => { if (n[0]) { ex.name = n[0]; save('active'); drawActive(); } }, true); return; }
+      if (restEx) { const i = A.exercises.indexOf(restEx); if (i >= 0) rt.ei = i; else { delete rt.ei; delete rt.si; } }
       save('active'); closeTopModal(); drawActive();
     });
     return;
@@ -985,7 +967,7 @@ function activeClick(e) {
     b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), 220);
     return;
   }
-  if (a === 'rest-now') { startRest(+b.dataset.rn || 60); drawTimer(); updateBanner(); toast(`휴식 ${fmtClock(+b.dataset.rn || 60)}`); return; }
+  if (a === 'rest-now') { const t = +b.dataset.rn; startRest(t); drawTimer(); updateBanner(); toast(`휴식 ${fmtClock(t)}`); return; }
   const rt = A.restTimer;
   if (a === 'rt-minus') { if (rt) { rt.end -= 15000; rt.total = Math.max(1, rt.total - 15); save('active'); } drawTimer(); return; }
   if (a === 'rt-plus') { if (rt) { rt.end += 15000; rt.total += 15; save('active'); } drawTimer(); return; }
@@ -1016,8 +998,7 @@ function toastAction(msg, label, fn, ms = 4500) {
   t.hidden = false; clearTimeout(t._t); t._t = setTimeout(() => t.hidden = true, ms);
 }
 
-/* ——— in-app numeric keypad (no native iOS keyboard) ——— */
-let numPad = null; // { mode:'w'|'r'|'time', ei, si, fresh, text }
+let numPad = null;
 function ensureNumpad() {
   if ($('#numpad')) return;
   const padEl = document.createElement('div'); padEl.id = 'numpad'; padEl.setAttribute('aria-hidden', 'true');
@@ -1041,7 +1022,6 @@ function ensureNumpad() {
   padEl.addEventListener('touchstart', stop, { passive: true });
   padEl.addEventListener('touchmove', e => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
   rpe.addEventListener('touchstart', stop, { passive: true });
-  // swipe-down to dismiss
   let dy0 = null;
   padEl.addEventListener('touchstart', e => {
     if (e.target.closest('.np-k, .np-step, button')) { dy0 = null; return; }
@@ -1078,14 +1058,6 @@ function ensureNumpad() {
   document.addEventListener('wheel', e => { if (numPad && e.target.closest('#activeSheet .fbody')) closeNumpad(); }, { passive: true });
 }
 function bindPadFields(root) {
-  if (root._padBound) return; root._padBound = true;
-  const openFrom = (inp, e) => {
-    if (!inp || !inp.dataset.pad) return;
-    e.preventDefault(); e.stopPropagation();
-    try { inp.blur(); } catch (err) {}
-    const row = inp.closest('[data-ei][data-si]'); if (!row) return;
-    openNumpad({ mode: inp.dataset.pad, ei: +row.dataset.ei, si: +row.dataset.si });
-  };
   root.addEventListener('focusin', e => {
     const inp = e.target.closest && e.target.closest('input[data-pad]');
     if (inp) { e.preventDefault(); try { inp.blur(); } catch (err) {} }
@@ -1094,8 +1066,11 @@ function bindPadFields(root) {
     if (e.target.closest && e.target.closest('input[data-pad]')) e.preventDefault();
   }, true);
   root.addEventListener('click', e => {
-    const inp = e.target.closest && e.target.closest('input[data-pad]');
-    if (inp) openFrom(inp, e);
+    const inp = e.target.closest && e.target.closest('input[data-pad]'); if (!inp) return;
+    e.preventDefault(); e.stopPropagation();
+    try { inp.blur(); } catch (err) {}
+    const row = inp.closest('[data-ei][data-si]');
+    openNumpad({ mode: inp.dataset.pad, ei: +row.dataset.ei, si: +row.dataset.si });
   }, true);
 }
 function openNumpad(opts) {
@@ -1112,12 +1087,9 @@ function openNumpad(opts) {
   $('#rpePop').classList.remove('on');
   const sheet = $('#activeSheet'); if (sheet) { sheet.classList.add('pad-open'); sheet.style.setProperty('--padh', np.offsetHeight + 'px'); }
   const dot = np.querySelector('[data-k=dot]');
-  if (dot) {
-    if (mode === 'w') { dot.textContent = '.'; dot.classList.remove('np-empty'); }
-    else { dot.textContent = ''; dot.classList.add('np-empty'); }
-  }
-  const rpeBtn = np.querySelector('[data-k=rpe]');
-  if (rpeBtn) rpeBtn.style.visibility = mode === 'time' ? 'hidden' : 'visible';
+  if (mode === 'w') { dot.textContent = '.'; dot.classList.remove('np-empty'); }
+  else { dot.textContent = ''; dot.classList.add('np-empty'); }
+  np.querySelector('[data-k=rpe]').style.visibility = mode === 'time' ? 'hidden' : 'visible';
   highlightPadField();
   drawTimer();
   scrollPadIntoView();
@@ -1128,10 +1100,10 @@ function closeNumpad() {
   commitPad();
   numPad = null;
   const sheet = $('#activeSheet'); if (sheet) releasePadRoom(sheet);
-  const np = $('#numpad'); if (np) { np.classList.remove('on'); np.setAttribute('aria-hidden', 'true'); np.style.transform = ''; }
+  const np = $('#numpad'); np.classList.remove('on'); np.setAttribute('aria-hidden', 'true'); np.style.transform = '';
   drawTimer();
-  const rp = $('#rpePop'); if (rp) rp.classList.remove('on');
-  $$('.pad-focus').forEach(el => el.classList.remove('pad-focus', 'pad-caret'));
+  $('#rpePop').classList.remove('on');
+  $$('.pad-focus').forEach(el => el.classList.remove('pad-focus'));
 }
 function releasePadRoom(sheet) {
   const body = $('.fbody', sheet);
@@ -1148,12 +1120,12 @@ function releasePadRoom(sheet) {
   };
 }
 function highlightPadField() {
-  $$('.pad-focus').forEach(el => el.classList.remove('pad-focus', 'pad-caret'));
+  $$('.pad-focus').forEach(el => el.classList.remove('pad-focus'));
   if (!numPad) return;
   let el = null;
   if (numPad.mode === 'time') el = $(`#activeSheet .rest-row[data-rei="${numPad.ei}"][data-rsi="${numPad.si}"] .rest-time`);
   else el = $(`#activeSheet .swipe-row[data-ei="${numPad.ei}"][data-si="${numPad.si}"] input[data-pad="${numPad.mode}"]`);
-  if (el) { el.classList.add('pad-focus', 'pad-caret'); }
+  if (el) el.classList.add('pad-focus');
 }
 function scrollPadIntoView() {
   const body = $('#activeSheet .fbody'); if (!body || !numPad) return;
@@ -1215,7 +1187,6 @@ function onNumpadClick(e) {
     else if (!numPad.text.includes('.')) numPad.text += '.';
     syncPadDisplay(); return;
   }
-  // digit
   if (numPad.fresh) { numPad.text = k; numPad.fresh = false; }
   else {
     if (numPad.mode === 'time') { if (numPad.text.length >= 4) return; numPad.text += k; }
@@ -1229,7 +1200,6 @@ function onNumpadClick(e) {
 }
 function padStep(dir) {
   if (!numPad || numPad.mode === 'time') return;
-  const A = S.active, ex = A.exercises[numPad.ei], s = ex.sets[numPad.si];
   if (numPad.mode === 'w') {
     const cur = numPad.text === '' || numPad.text === '.' ? 0 : parseFloat(numPad.text) || 0;
     const next = Math.max(0, Math.round((cur + dir * 2.5) * 100) / 100);
@@ -1250,7 +1220,6 @@ function padNext() {
     openNumpad({ mode: 'r', ei: numPad.ei, si: numPad.si });
     return;
   }
-  // after reps → next set kg (same exercise first, then next exercises)
   let ei = numPad.ei, si = numPad.si + 1;
   while (ei < A.exercises.length) {
     const ex = A.exercises[ei];
@@ -1262,7 +1231,6 @@ function padNext() {
 }
 function openRpePop() {
   if (!numPad || numPad.mode === 'time') return;
-  ensureNumpad();
   const rp = $('#rpePop');
   const s = S.active.exercises[numPad.ei].sets[numPad.si];
   rp.querySelectorAll('[data-rpe]').forEach(b => {
@@ -1281,13 +1249,7 @@ function onRpeClick(e) {
   else s.rpe = parseFloat(v);
   save('active');
   $('#rpePop').classList.remove('on');
-  // refresh tag without closing numPad
-  const keep = { ...numPad };
   drawActive();
-  numPad = keep;
-  highlightPadField();
-  const sheet = $('#activeSheet'); if (sheet) sheet.classList.add('pad-open');
-  $('#numpad').classList.add('on');
 }
 function closeActive() {
   closeNumpad();
@@ -1374,7 +1336,6 @@ function finishWorkout() {
    <button class="btn" data-close>확인</button></div>`);
 }
 
-/* ================= exercises ================= */
 let exQuery = '', exBody = '', exCat = '';
 const byNameEnBase = new Intl.Collator('en', { sensitivity: 'base' }), byNameDefault = new Intl.Collator();
 function allExercises() { return cached('allExercises', () => Object.values(D.exMap).sort((a, b) => byNameEnBase.compare(a.name, b.name))); }
@@ -1511,7 +1472,6 @@ function pickExercise(cb, single) {
   draw();
 }
 
-/* ================= settings ================= */
 function renderSettings(v) {
   const nW = S.workouts.length; const sets = S.workouts.reduce((a, w) => a + w.exercises.reduce((b, e) => b + e.sets.length, 0), 0);
   const first = D.byStart[D.byStart.length - 1], last = D.byStart[0];
@@ -1538,7 +1498,7 @@ function renderSettings(v) {
   <div class="section-h">앱</div>
   <div class="card"><button class="btn light" data-act="force-update">업데이트 확인 / 강제 새로고침</button>
     <div class="muted tiny" style="margin-top:6px">앱 파일 캐시만 지우고 최신 버전을 다시 받아요. 운동·체중 기록은 지워지지 않아요.</div></div>
-  <div class="muted tiny" style="text-align:center;margin:10px 0 30px">운동기록 v${window.APP_VERSION || '?'} · 오프라인 사용 가능</div>`;
+  <div class="muted tiny" style="text-align:center;margin:10px 0 30px">운동기록 v${window.APP_VERSION} · 오프라인 사용 가능</div>`;
   $('.s-name', v).addEventListener('change', e => { S.settings.name = e.target.value.trim() || '나'; save('settings'); });
   $('.s-goal', v).addEventListener('change', e => { S.settings.goal = Math.max(1, parseInt(e.target.value) || 6); save('settings'); });
   $('.s-big3', v).addEventListener('change', e => { const g = Math.round(parseFloat(e.target.value) * 2) / 2; S.settings.big3Goal = g > 0 ? g : 0; e.target.value = S.settings.big3Goal || ''; save('settings'); });
@@ -1610,7 +1570,6 @@ function editWorkout(id) {
   });
 }
 
-/* ================= modals ================= */
 function openModal(html, opts = {}) {
   if (!opts.nested) closeAllModals();
   const back = document.createElement('div'); back.className = 'sheet-back' + (opts.bottom ? ' bottom' : '');
@@ -1622,7 +1581,6 @@ function openModal(html, opts = {}) {
 function closeTopModal() { const all = $$('#sheets .sheet-back'); if (all.length) all[all.length - 1].remove(); }
 function closeAllModals() { $$('#sheets .sheet-back').forEach(x => x.remove()); }
 
-/* ================= global actions ================= */
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-act],[data-range],[data-tab],[data-az]');
   if (!t) return;
@@ -1669,7 +1627,7 @@ document.addEventListener('click', e => {
     case 'tpl-menu': openModal(`<div class="modal-h"><span></span><h2>템플릿</h2><button class="xbtn" data-close>✕</button></div><button class="menu-item" data-act="tpl-auto">기록에서 자동 생성 (워크아웃 이름별 최근 기록)</button><button class="menu-item danger" data-act="tpl-clear">모든 템플릿 삭제</button>`, { bottom: true }); break;
     case 'tpl-auto': { const n = templatesFromHistory(); closeAllModals(); toast(n ? `템플릿 ${n}개 생성` : '새로 만들 템플릿이 없어요'); render(); break; }
     case 'tpl-clear': if (confirm('모든 템플릿을 삭제할까요?')) { S.templates = []; save('templates'); closeAllModals(); render(); } break;
-    case 'force-update': toast('최신 버전 받는 중…', 5000); Promise.all(Object.keys(saveTimers).map(k => save(k, true))).finally(() => { if (window.__hardReload) window.__hardReload('manual'); else location.reload(); }); break;
+    case 'force-update': toast('최신 버전 받는 중…', 5000); Promise.all(Object.keys(saveTimers).map(k => save(k, true))).finally(() => window.__hardReload('manual')); break;
     case 'rest-default': pickRest('기본 휴식 시간', S.settings.rest, t => { S.settings.rest = t; save('settings'); render(); toast(`기본 휴식 ${fmtClock(t)}`); }); break;
     case 'unit': S.settings.unit = t.dataset.v; save('settings'); render(); break;
     case 'exp-csv': download(`strong_export_${stamp()}.csv`, '\uFEFF' + StrongCSV.exportStrong(S.workouts, { exUnit: S.settings.exUnit }), 'text/csv'); break;
@@ -1688,7 +1646,7 @@ function bindBannerOpen(ban) {
     if (el) { el.style.transition = 'none'; el.style.transform = `translateY(${fromY}px)`; el.style.opacity = String(Math.max(0.35, 1 - fromY / (window.innerHeight * 0.9))); }
     return el;
   };
-  ban.addEventListener('click', e => {
+  ban.addEventListener('click', () => {
     if (suppressClick) return;
     openActive({ animate: true });
   });
@@ -1733,7 +1691,6 @@ function bindBannerOpen(ban) {
   ban.addEventListener('touchcancel', end, { passive: true });
 }
 
-/* ================= boot ================= */
 (async function boot() {
   try { await loadAll(); } catch (e) { toast('저장소를 열 수 없어요: ' + e.message, 5000); }
   derive();
@@ -1802,8 +1759,7 @@ function sdCardHtml() {
 }
 function refreshSdCard() { const c = $('#sdCard'); if (c) { c.innerHTML = sdCardHtml(); bindSdCard(c); } }
 function bindSdCard(root) {
-  const f = $('.f-sdcsv', root);
-  if (f && !f._b) { f._b = 1; f.addEventListener('change', async e => { const file = e.target.files[0]; e.target.value = ''; if (file) importSdCsv(await file.text()); }); }
+  $('.f-sdcsv', root).addEventListener('change', async e => { const file = e.target.files[0]; e.target.value = ''; if (file) importSdCsv(await file.text()); });
   const card = root.id === 'sdCard' ? root : $('#sdCard', root);
   if (card && !card._b) {
     card._b = 1;

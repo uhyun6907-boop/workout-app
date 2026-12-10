@@ -161,6 +161,6 @@
     return [...out.values()];
   }
 
-  g.SD = { parseCsv, fetchRemote, fetchNext, pushWorkouts, parseRecords, applyRecords, readSameOrigin, skOf, slotOfHour, pad };
+  g.SD = { parseCsv, fetchRemote, fetchNext, pushWorkouts, applyRecords, readSameOrigin, slotOfHour, pad };
   if (typeof module !== 'undefined') module.exports = g.SD;
 })(typeof window !== 'undefined' ? window : globalThis);

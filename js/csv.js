@@ -70,7 +70,6 @@
     return `${m[1]}-${p(m[2])}-${p(m[3])}T${p(m[4])}:${p(m[5])}:${p(m[6])}`;
   }
 
-  // Returns {workouts, rows, skipped, restRows}
   function importStrong(text, opts = {}) {
     const exUnit = opts.exUnit || {};
     const rows = parseCSV(text);
@@ -153,6 +152,6 @@
     return out.join('\n') + '\n';
   }
 
-  g.StrongCSV = { parseCSV, parseDuration, fmtDurationK, importStrong, exportStrong, LB };
+  g.StrongCSV = { parseDuration, fmtDurationK, importStrong, exportStrong, LB };
   if (typeof module !== 'undefined') module.exports = g.StrongCSV;
 })(typeof window !== 'undefined' ? window : globalThis);
