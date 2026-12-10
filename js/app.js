@@ -603,12 +603,26 @@ function openActive(opts = {}) {
   closeAllModals();
   if ($('#activeSheet')) return;
   const el = document.createElement('div'); el.className = 'full'; el.id = 'activeSheet';
+  const A = S.active;
+  el.innerHTML = `<div class="fhead"><div class="sheet-handle" aria-hidden="true"><i></i></div><div class="fhead-row"><div class="bold" id="awClock" style="font-variant-numeric:tabular-nums">${fmtClock((Date.now() - A.startTs) / 1000)}</div><button class="pill" style="background:var(--green);color:#fff" data-a="finish">완료</button></div></div>
+  <div class="fbody">
+    <div class="aw-title-row"><input class="aw-name" value="${esc(A.name)}" style="font-size:24px;font-weight:800;border:0;outline:none;padding:6px 0"></div>
+    <textarea class="aw-note" placeholder="워크아웃 노트" rows="1" style="width:100%;border:0;outline:none;resize:none;color:var(--sub);font-size:15px">${esc(A.note || '')}</textarea>
+    <div class="aw-list"></div>
+    <div class="rest-quick"><span class="rq-label">휴식</span>${[[60,'1분'],[90,'1:30'],[120,'2분'],[150,'2:30'],[180,'3분']].map(([t,l]) => `<button type="button" data-a="rest-now" data-rn="${t}">${l}</button>`).join('')}</div>
+    <div style="height:18px"></div><button class="btn light" data-a="addex">운동 추가</button>
+    <div style="height:10px"></div><button class="btn red" data-a="cancel">워크아웃 취소</button>
+    <div style="height:20px"></div>
+  </div>
+  <div class="timer-bar" id="timerBar" hidden><button class="pill gray" data-a="rt-minus">−15</button><div class="prog" data-a="rt-set" title="탭해서 시간 설정"><i></i><b><span class="rt-left"></span> <span style="font-weight:600;font-size:11px;opacity:.7">✎</span></b></div><button class="pill gray" data-a="rt-plus">+15</button><button class="pill" data-a="rt-skip">건너뛰기</button></div>`;
   $('#sheets').appendChild(el);
-  drawActive();
+  bindTapGuard(el);
+  bindPadFields(el);
   el.addEventListener('click', activeClick);
   el.addEventListener('input', activeInput);
   bindSheetDrag(el);
   bindSetSwipe(el);
+  drawActive();
   updateBanner();
   const H = window.innerHeight;
   const snapIn = (from) => {
@@ -736,7 +750,7 @@ function bindSetSwipe(root) {
     }
     if (openEl && openEl !== row) closeOpen();
     drag = {
-      row, x0: t.clientX, y0: t.clientY, dx: 0, rawDx: 0, mode: 'pending', t0: Date.now(),
+      row, ei: +row.dataset.ei, si: +row.dataset.si, x0: t.clientX, y0: t.clientY, dx: 0, rawDx: 0, mode: 'pending', t0: Date.now(),
       base: openEl === row ? -ACTION : 0,
       fromInput: !!(e.target.closest && e.target.closest('input, textarea'))
     };
@@ -761,7 +775,7 @@ function bindSetSwipe(root) {
   };
   const settle = (cancelled) => {
     if (!drag) return;
-    const { row, dx, rawDx, t0, mode } = drag; drag = null;
+    const { row, ei, si, dx, rawDx, t0, mode } = drag; drag = null;
     row.classList.remove('swiping');
     const f = front(row); if (!f) return;
     // tiny move on an input = leave focus/tap alone
@@ -772,8 +786,9 @@ function bindSetSwipe(root) {
     if (!cancelled && (rawDx < -rowW * 0.5 || (rawDx < -ACTION * 1.15 && vel > 0.55))) {
       f.style.transform = `translateX(${-rowW}px)`;
       setTimeout(() => {
+        if (!row.isConnected) return;
         if (row.dataset.ws) row.querySelector('.swipe-del')?.click();
-        else deleteSet(+row.dataset.ei, +row.dataset.si);
+        else deleteSet(ei, si);
       }, 180);
       openEl = null;
     } else if (!cancelled && dx < -ACTION * 0.35) {
@@ -816,14 +831,9 @@ function deleteSet(ei, si) {
 }
 function normalIndex(sets, si) { let n = 0; for (let i = 0; i <= si; i++) if (sets[i].type !== 'W') n++; return n; }
 function drawActive() {
-  const el = $('#activeSheet'); if (!el) return; const A = S.active;
-  const scroll = el.querySelector('.fbody') ? el.querySelector('.fbody').scrollTop : 0;
+  const list = $('#activeSheet .aw-list'); if (!list) return; const A = S.active;
   const next = nextOpenSet();
-  el.innerHTML = `<div class="fhead"><div class="sheet-handle" aria-hidden="true"><i></i></div><div class="fhead-row"><div class="bold" id="awClock" style="font-variant-numeric:tabular-nums">${fmtClock((Date.now() - A.startTs) / 1000)}</div><button class="pill" style="background:var(--green);color:#fff" data-a="finish">완료</button></div></div>
-  <div class="fbody">
-    <div class="aw-title-row"><input class="aw-name" value="${esc(A.name)}" style="font-size:24px;font-weight:800;border:0;outline:none;padding:6px 0"></div>
-    <textarea class="aw-note" placeholder="워크아웃 노트" rows="1" style="width:100%;border:0;outline:none;resize:none;color:var(--sub);font-size:15px">${esc(A.note || '')}</textarea>
-    ${A.exercises.length ? '' : '<div class="empty small">아래 “운동 추가”를 눌러 시작하세요</div>'}
+  list.innerHTML = `${A.exercises.length ? '' : '<div class="empty small">아래 “운동 추가”를 눌러 시작하세요</div>'}
     ${A.exercises.map((e, ei) => {
       const lp = lastPerformance(e.name); const u = unitOf(e.name);
       return `<div class="aw-ex"><div class="between"><button class="name" data-a="exinfo" data-ei="${ei}" style="text-align:left">${esc(e.name)}</button><button class="dots" data-a="exmenu" data-ei="${ei}">•••</button></div>
@@ -839,20 +849,31 @@ function drawActive() {
           <input readonly inputmode="none" autocomplete="off" data-f="r" data-pad="r" value="${s.r === '' ? '' : nfmt(s.r)}" placeholder="${ph && ph.r ? nfmt(ph.r) : ''}">
           <button class="check" data-a="check" ${s.rpe ? `title="RPE ${s.rpe}"` : ''}>${ICON.check}${s.rpe ? `<span class="rpe-dot">${s.rpe}</span>` : ''}</button>
         </div></div></div>
-        <div class="rest-row ${s.done ? 'past' : ''}" data-a="restedit" data-rei="${ei}" data-rsi="${si}"><div class="rest-line"><i></i><button class="rest-time">${fmtClock(restSec(e, s))}</button></div></div>`;
+        <div class="rest-row ${s.done ? 'past' : ''}" data-rei="${ei}" data-rsi="${si}"><div class="rest-line"><i></i><button type="button" class="rest-time" data-a="restedit">${fmtClock(restSec(e, s))}</button></div></div>`;
       }).join('')}
       <button class="btn gray" style="padding:8px;font-size:15px;margin-top:4px" data-a="addset" data-ei="${ei}">＋ 세트 추가</button></div>`;
-    }).join('')}
-    <div class="rest-quick"><span class="rq-label">휴식</span>${[[60,'1분'],[90,'1:30'],[120,'2분'],[150,'2:30'],[180,'3분']].map(([t,l]) => `<button type="button" data-a="rest-now" data-rn="${t}">${l}</button>`).join('')}</div>
-    <div style="height:18px"></div><button class="btn light" data-a="addex">운동 추가</button>
-    <div style="height:10px"></div><button class="btn red" data-a="cancel">워크아웃 취소</button>
-    <div style="height:20px"></div>
-  </div>
-  <div class="timer-bar" id="timerBar" hidden></div>`;
-  el.querySelector('.fbody').scrollTop = scroll;
+    }).join('')}`;
   drawTimer();
-  bindPadFields(el);
   if (numPad) highlightPadField();
+}
+function bindTapGuard(root) {
+  const STATE_CHANGING = new Set(['check', 'addset', 'stype', 'delset']);
+  const rowKey = el => {
+    const r = el && el.closest && el.closest('.swipe-row, .rest-row');
+    return !r ? '' : r.classList.contains('rest-row') ? `r${r.dataset.rei}:${r.dataset.rsi}` : `s${r.dataset.ei}:${r.dataset.si}`;
+  };
+  let down = null, last = null;
+  root.addEventListener('pointerdown', e => { down = { key: rowKey(e.target), t: e.timeStamp }; }, true);
+  root.addEventListener('pointercancel', () => { down = null; }, true);
+  root.addEventListener('click', e => {
+    const pressed = down; down = null;
+    const c = e.target.closest && e.target.closest('[data-a], input[data-pad]'); if (!c) return;
+    const key = rowKey(c), a = c.dataset.a || 'pad';
+    const landedOnOtherRow = pressed && e.timeStamp - pressed.t < 1000 && pressed.key !== key;
+    const repeated = last && last.a === a && last.key === key && e.timeStamp - last.t < 300;
+    if (landedOnOtherRow || repeated) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (STATE_CHANGING.has(a)) last = { a, key, t: e.timeStamp };
+  }, true);
 }
 function activeInput(e) {
   const A = S.active;
@@ -1004,7 +1025,7 @@ function ensureNumpad() {
   padEl.addEventListener('click', onNumpadClick);
   rpe.addEventListener('click', onRpeClick);
   document.addEventListener('click', e => {
-    if (!numPad || e.target.closest('#numpad, #rpePop, #toast, #activeSheet :is(input[data-pad], .rest-row, .check, .timer-bar)')) return;
+    if (!numPad || e.target.closest('#numpad, #rpePop, #toast, #activeSheet :is(input[data-pad], .rest-time, .check, .timer-bar)')) return;
     e.preventDefault(); e.stopPropagation();
     closeNumpad();
   }, true);
@@ -1069,11 +1090,25 @@ function closeNumpad() {
   if (!numPad) return;
   commitPad();
   numPad = null;
-  const sheet = $('#activeSheet'); if (sheet) sheet.classList.remove('pad-open');
+  const sheet = $('#activeSheet'); if (sheet) releasePadRoom(sheet);
   const np = $('#numpad'); if (np) { np.classList.remove('on'); np.setAttribute('aria-hidden', 'true'); np.style.transform = ''; }
   drawTimer();
   const rp = $('#rpePop'); if (rp) rp.classList.remove('on');
   $$('.pad-focus').forEach(el => el.classList.remove('pad-focus', 'pad-caret'));
+}
+function releasePadRoom(sheet) {
+  const body = $('.fbody', sheet);
+  const roomNeeded = () => Math.ceil(body.scrollTop + body.clientHeight - (body.scrollHeight - parseFloat(getComputedStyle(body).paddingBottom)));
+  const need = roomNeeded();
+  sheet.classList.remove('pad-open');
+  const base = parseFloat(getComputedStyle(body).paddingBottom);
+  if (need <= base) return;
+  body.style.paddingBottom = need + 'px';
+  body.onscroll = () => {
+    const n = sheet.classList.contains('pad-open') ? 0 : roomNeeded();
+    if (n > base) { body.style.paddingBottom = n + 'px'; return; }
+    body.style.paddingBottom = ''; body.onscroll = null;
+  };
 }
 function highlightPadField() {
   $$('.pad-focus').forEach(el => el.classList.remove('pad-focus', 'pad-caret'));
@@ -1254,10 +1289,10 @@ function drawTimer() {
   const tb = $('#timerBar'); if (!tb) return;
   drawRestRows();
   const restTimer = S.active.restTimer;
-  if (!restTimer) { tb.hidden = true; tb.innerHTML = ''; return; }
-  tb.hidden = false;
+  tb.hidden = !restTimer; if (!restTimer) return;
   const left = (restTimer.end - Date.now()) / 1000;
-  tb.innerHTML = `<button class="pill gray" data-a="rt-minus">−15</button><div class="prog" data-a="rt-set" title="탭해서 시간 설정"><i style="width:${Math.max(0, Math.min(100, left / restTimer.total * 100))}%"></i><b>휴식 ${fmtClock(Math.ceil(left))} <span style="font-weight:600;font-size:11px;opacity:.7">✎</span></b></div><button class="pill gray" data-a="rt-plus">+15</button><button class="pill" data-a="rt-skip">건너뛰기</button>`;
+  tb.querySelector('.prog i').style.width = Math.max(0, Math.min(100, left / restTimer.total * 100)) + '%';
+  tb.querySelector('.rt-left').textContent = '휴식 ' + fmtClock(Math.ceil(left));
 }
 function tick() {
   if (!S.active) return;
