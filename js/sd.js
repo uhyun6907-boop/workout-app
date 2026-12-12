@@ -65,6 +65,7 @@
   }
 
   const isSet = s => s && Number.isFinite(s.w) && Number.isFinite(s.r);
+  const restOf = o => (Number.isFinite(o.rest) && o.rest > 0 ? { rest: o.rest } : {});
   function parseNext(text) {
     const d = JSON.parse(text);
     const order = d && Array.isArray(d.order) ? d.order.filter(x => typeof x === 'string') : [];
@@ -77,7 +78,7 @@
         name: typeof p.name === 'string' && p.name ? p.name : k,
         match: Array.isArray(p.match) ? p.match : [],
         note: typeof p.note === 'string' ? p.note : '',
-        exercises: p.exercises.map(e => ({ name: e.name, sets: e.sets.map(s => ({ w: s.w, r: s.r, type: s.type === 'W' ? 'W' : 'n' })) })),
+        exercises: p.exercises.map(e => ({ name: e.name, ...restOf(e), sets: e.sets.map(s => ({ w: s.w, r: s.r, type: s.type === 'W' ? 'W' : 'n', ...restOf(s) })) })),
       };
     }
     return { updated: Number(d.updated) || 0, order, next: d.next, plans };

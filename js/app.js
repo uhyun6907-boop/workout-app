@@ -608,7 +608,7 @@ function templatesFromHistory() {
 
 function startWorkout(from, prefill) {
   if (S.active) { if (!confirm('진행 중인 워크아웃이 있어요. 취소하고 새로 시작할까요?')) { openActive(); return; } }
-  const exs = from ? from.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: prefill ? s.w : '', r: prefill ? s.r : '', pw: s.w || 0, pr: s.r || 0, type: s.type || 'n', done: false })) })) : [];
+  const exs = from ? from.exercises.map(e => ({ name: e.name, rest: e.rest, sets: e.sets.map(s => ({ w: prefill ? s.w : '', r: prefill ? s.r : '', pw: s.w || 0, pr: s.r || 0, type: s.type || 'n', done: false, ...(s.rest > 0 ? { rest: s.rest } : {}) })) })) : [];
   const h = new Date().getHours();
   const defName = h < 5 ? '심야 워크아웃' : h < 9 ? '이른 아침 워크아웃' : h < 12 ? '오전 워크아웃' : h < 18 ? '오후 워크아웃' : '저녁 워크아웃';
   S.active = { id: 'w' + uid(), name: from ? from.name : defName, startTs: Date.now(), exercises: exs, note: '', tplId: from && from.id && S.templates.some(t => t.id === from.id) ? from.id : null, restTimer: null };
