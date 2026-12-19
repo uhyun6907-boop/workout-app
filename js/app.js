@@ -636,6 +636,7 @@ function openActive(opts = {}) {
   bindPadFields(el);
   el.addEventListener('click', activeClick);
   el.addEventListener('input', activeInput);
+  el.addEventListener('focusout', e => { if (e.target.matches('.aw-name, .aw-note')) setTimeout(() => window.scrollTo(0, 0), 50); });
   bindSheetDrag(el);
   bindSetSwipe(el);
   drawActive();
@@ -648,6 +649,7 @@ function openActive(opts = {}) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       el.style.transition = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
       el.style.transform = ''; el.style.opacity = '';
+      clearTransitionWhenSettled(el, 350);
     }));
   };
   if (opts.fromY != null) snapIn(opts.fromY);
@@ -658,7 +660,20 @@ function resumeActive() {
   openActive({ animate: false });
   const next = nextOpenSet();
   const row = next && $(`#activeSheet .swipe-row[data-ei="${next.ei}"][data-si="${next.si}"]`);
-  if (row) row.scrollIntoView({ block: 'center' });
+  if (!row) return;
+  const body = row.closest('.fbody'), r = row.getBoundingClientRect(), b = body.getBoundingClientRect();
+  body.scrollTop += r.top - b.top - (b.height - r.height) / 2;
+}
+function clearTransitionWhenSettled(el, fallbackMs) {
+  const token = (el._settleToken || 0) + 1, transition = el.style.transition;
+  el._settleToken = token;
+  const done = () => {
+    el.removeEventListener('transitionend', onEnd); clearTimeout(timer);
+    if (el._settleToken === token && el.style.transition === transition) el.style.transition = '';
+  };
+  const onEnd = e => { if (e.target === el) done(); };
+  const timer = setTimeout(done, fallbackMs);
+  el.addEventListener('transitionend', onEnd);
 }
 function bindSheetDrag(el) {
   let drag = null;
@@ -714,6 +729,7 @@ function bindSheetDrag(el) {
     } else {
       el.style.transition = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
       el.style.transform = ''; el.style.opacity = '';
+      clearTransitionWhenSettled(el, 350);
     }
     drag = null;
   };
@@ -721,7 +737,7 @@ function bindSheetDrag(el) {
     if (!drag) return;
     const body = el.querySelector('.fbody'); if (body) body.style.overflow = '';
     el.classList.remove('dragging');
-    if (drag.mode === 'drag') { el.style.transition = 'transform .22s ease, opacity .22s'; el.style.transform = ''; el.style.opacity = ''; }
+    if (drag.mode === 'drag') { el.style.transition = 'transform .22s ease, opacity .22s'; el.style.transform = ''; el.style.opacity = ''; clearTransitionWhenSettled(el, 350); }
     drag = null;
   };
   el.addEventListener('touchstart', start, { passive: true });
@@ -740,7 +756,7 @@ function bindSetSwipe(root) {
   const front = el => el && el.querySelector('.swipe-front');
   const closeOpen = () => {
     if (!openEl) return;
-    const f = front(openEl); if (f) { f.style.transition = 'transform .22s cubic-bezier(.2,.85,.25,1)'; f.style.transform = ''; }
+    const f = front(openEl); if (f) { f.style.transition = 'transform .22s cubic-bezier(.2,.85,.25,1)'; f.style.transform = ''; clearTransitionWhenSettled(f, 260); }
     openEl.classList.remove('open'); openEl = null;
   };
   const pt = e => (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
@@ -806,9 +822,12 @@ function bindSetSwipe(root) {
     } else if (!cancelled && dx < -DELETE_REVEAL_PX * 0.35) {
       f.style.transform = `translateX(${-DELETE_REVEAL_PX}px)`;
       row.classList.add('open'); openEl = row;
+    } else if (row.classList.contains('open')) {
+      f.style.transform = `translateX(${-DELETE_REVEAL_PX}px)`;
     } else {
-      f.style.transform = row.classList.contains('open') ? `translateX(${-DELETE_REVEAL_PX}px)` : '';
-      if (!row.classList.contains('open') && openEl === row) openEl = null;
+      f.style.transform = '';
+      clearTransitionWhenSettled(f, 260);
+      if (openEl === row) openEl = null;
     }
   };
   const onEnd = () => settle(false);
@@ -928,7 +947,12 @@ function activeClick(e) {
       s.done = false;
       stopRestForSet(ei, si);
     }
-    save('active'); drawExercise(ei); return;
+    save('active');
+    tr.querySelector('.swipe-front').classList.toggle('done', s.done);
+    tr.querySelector('input[data-f="w"]').value = s.w === '' ? '' : nfmt(toU(s.w, ex.name));
+    tr.querySelector('input[data-f="r"]').value = s.r === '' ? '' : nfmt(s.r);
+    $(`#activeSheet .rest-row[data-rei="${ei}"][data-rsi="${si}"]`).classList.toggle('past', s.done);
+    afterActiveDraw(); return;
   }
   if (a === 'stype') { const order = ['n', 'W', 'D', 'F']; const s = ex.sets[si]; s.type = order[(order.indexOf(s.type) + 1) % 4]; save('active'); drawExercise(+tr.dataset.ei); return; }
   if (a === 'delset') { deleteSet(+tr.dataset.ei, si); return; }
@@ -1680,7 +1704,7 @@ function bindBannerOpen(ban) {
     const H = window.innerHeight, travel = H - dy, dt = Math.max(1, Date.now() - t0), vel = travel / dt;
     const open = travel > H * 0.25 || (travel > 80 && vel > 0.55);
     el.style.transition = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
-    if (open) { el.style.transform = ''; el.style.opacity = ''; updateBanner(); }
+    if (open) { el.style.transform = ''; el.style.opacity = ''; clearTransitionWhenSettled(el, 350); updateBanner(); }
     else {
       el.style.transform = `translateY(${H}px)`; el.style.opacity = '0';
       const gone = () => { el.removeEventListener('transitionend', gone); closeActive(); };
