@@ -614,7 +614,7 @@ function startWorkout(from, prefill) {
   S.active = { id: 'w' + uid(), name: from ? from.name : defName, startTs: Date.now(), exercises: exs, note: '', tplId: from && from.id && S.templates.some(t => t.id === from.id) ? from.id : null, restTimer: null };
   save('active', true); closeAllModals(); openActive();
 }
-function openActive(opts = {}) {
+function openActive() {
   if (!S.active) return;
   closeAllModals();
   if ($('#activeSheet')) return;
@@ -641,23 +641,10 @@ function openActive(opts = {}) {
   bindSetSwipe(el);
   drawActive();
   updateBanner();
-  const H = window.innerHeight;
-  const snapIn = (from) => {
-    el.style.transition = 'none';
-    el.style.transform = `translateY(${Math.max(0, from)}px)`;
-    el.style.opacity = String(Math.max(0.35, 1 - from / (H * 0.9)));
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      el.style.transition = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
-      el.style.transform = ''; el.style.opacity = '';
-      clearTransitionWhenSettled(el, 350);
-    }));
-  };
-  if (opts.fromY != null) snapIn(opts.fromY);
-  else if (opts.animate !== false) snapIn(H);
 }
 function nextOpenSet() { return S.active.exercises.flatMap((e, ei) => e.sets.map((s, si) => ({ s, ei, si }))).find(x => !x.s.done); }
 function resumeActive() {
-  openActive({ animate: false });
+  openActive();
   const next = nextOpenSet();
   const row = next && $(`#activeSheet .swipe-row[data-ei="${next.ei}"][data-si="${next.si}"]`);
   if (!row) return;
@@ -673,6 +660,23 @@ function clearTransitionWhenSettled(el, fallbackMs) {
   };
   const onEnd = e => { if (e.target === el) done(); };
   const timer = setTimeout(done, fallbackMs);
+  el.addEventListener('transitionend', onEnd);
+}
+const SHEET_EASE = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
+function clearSheetMotion(el) {
+  el._settleToken = (el._settleToken || 0) + 1;
+  el.style.transition = ''; el.style.transform = ''; el.style.opacity = '';
+}
+function settleSheetAtRest(el) {
+  el.style.transition = SHEET_EASE;
+  el.style.transform = ''; el.style.opacity = '';
+  const token = el._settleToken = (el._settleToken || 0) + 1;
+  const done = () => {
+    el.removeEventListener('transitionend', onEnd); clearTimeout(timer);
+    if (el._settleToken === token) clearSheetMotion(el);
+  };
+  const onEnd = e => { if (e.target === el && e.propertyName === 'transform') done(); };
+  const timer = setTimeout(done, 340);
   el.addEventListener('transitionend', onEnd);
 }
 function bindSheetDrag(el) {
@@ -705,6 +709,7 @@ function bindSheetDrag(el) {
         drag.mode = 'drag';
         const body = el.querySelector('.fbody'); if (body) body.style.overflow = 'hidden';
         el.classList.add('dragging');
+        el._settleToken = (el._settleToken || 0) + 1;
         el.style.transition = 'none';
       } else return;
     }
@@ -722,22 +727,18 @@ function bindSheetDrag(el) {
     const body = el.querySelector('.fbody'); if (body) body.style.overflow = '';
     el.classList.remove('dragging');
     if (dismiss) {
-      el.style.transition = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
+      el.style.transition = SHEET_EASE;
       el.style.transform = `translateY(${H}px)`; el.style.opacity = '0';
       const gone = () => { el.removeEventListener('transitionend', gone); closeActive(); render(); };
       el.addEventListener('transitionend', gone); setTimeout(gone, 320);
-    } else {
-      el.style.transition = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
-      el.style.transform = ''; el.style.opacity = '';
-      clearTransitionWhenSettled(el, 350);
-    }
+    } else settleSheetAtRest(el);
     drag = null;
   };
   const cancel = () => {
     if (!drag) return;
     const body = el.querySelector('.fbody'); if (body) body.style.overflow = '';
     el.classList.remove('dragging');
-    if (drag.mode === 'drag') { el.style.transition = 'transform .22s ease, opacity .22s'; el.style.transform = ''; el.style.opacity = ''; clearTransitionWhenSettled(el, 350); }
+    if (drag.mode === 'drag') clearSheetMotion(el);
     drag = null;
   };
   el.addEventListener('touchstart', start, { passive: true });
@@ -1664,59 +1665,18 @@ document.addEventListener('click', e => {
 });
 
 function bindBannerOpen(ban) {
-  let drag = null, suppressClick = false;
-  const pt = e => e.touches ? e.touches[0] : e;
-  const ensureSheet = (fromY) => {
-    if ($('#activeSheet')) return $('#activeSheet');
-    openActive({ animate: false });
-    const el = $('#activeSheet');
-    if (el) { el.style.transition = 'none'; el.style.transform = `translateY(${fromY}px)`; el.style.opacity = String(Math.max(0.35, 1 - fromY / (window.innerHeight * 0.9))); }
-    return el;
-  };
-  ban.addEventListener('click', () => {
-    if (suppressClick) return;
-    openActive({ animate: true });
-  });
+  const OPEN_SWIPE_PX = 30;
+  let y0 = null;
+  ban.addEventListener('click', () => openActive());
   ban.addEventListener('touchstart', e => {
-    if (!S.active || $('#activeSheet') || e.touches.length > 1) return;
-    const t = pt(e);
-    if (t.clientX < 20) return;
-    drag = { y0: t.clientY, dy: 0, t0: Date.now(), moved: false, el: null };
+    y0 = !S.active || $('#activeSheet') || e.touches.length > 1 || e.touches[0].clientX < 20 ? null : e.touches[0].clientY;
   }, { passive: true });
   ban.addEventListener('touchmove', e => {
-    if (!drag) return;
-    const t = pt(e), up = drag.y0 - t.clientY;
-    if (!drag.moved && up > 8) {
-      drag.moved = true;
-      const H = window.innerHeight;
-      drag.el = ensureSheet(H - Math.min(up, H));
-    }
-    if (!drag.moved || !drag.el) return;
+    if (y0 == null || y0 - e.touches[0].clientY < OPEN_SWIPE_PX) return;
+    y0 = null;
     if (e.cancelable) e.preventDefault();
-    const H = window.innerHeight;
-    drag.dy = Math.max(0, H - Math.min(Math.max(0, up), H));
-    drag.el.style.transition = 'none';
-    drag.el.style.transform = `translateY(${drag.dy}px)`;
-    drag.el.style.opacity = String(Math.max(0.35, 1 - drag.dy / (H * 0.9)));
+    openActive();
   }, { passive: false });
-  const end = () => {
-    if (!drag) return;
-    const { moved, el, dy, t0 } = drag; drag = null;
-    if (moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 80); }
-    if (!moved || !el) return;
-    const H = window.innerHeight, travel = H - dy, dt = Math.max(1, Date.now() - t0), vel = travel / dt;
-    const open = travel > H * 0.25 || (travel > 80 && vel > 0.55);
-    el.style.transition = 'transform .28s cubic-bezier(.2,.85,.25,1), opacity .28s cubic-bezier(.2,.85,.25,1)';
-    if (open) { el.style.transform = ''; el.style.opacity = ''; clearTransitionWhenSettled(el, 350); updateBanner(); }
-    else {
-      el.style.transform = `translateY(${H}px)`; el.style.opacity = '0';
-      const gone = () => { el.removeEventListener('transitionend', gone); closeActive(); };
-      el.addEventListener('transitionend', gone); setTimeout(gone, 320);
-    }
-  };
-  ban.addEventListener('touchend', end, { passive: true });
-  ban.addEventListener('touchcancel', end, { passive: true });
-  onTouchInterrupted(ban, end);
 }
 
 const touchInterruptHandlers = new Set();
