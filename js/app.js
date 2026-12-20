@@ -748,6 +748,7 @@ function bindSheetDrag(el) {
   el.addEventListener('pointermove', e => { if (e.pointerType === 'touch') return; move(e); });
   el.addEventListener('pointerup', e => { if (e.pointerType === 'touch') return; finish(); });
   el.addEventListener('pointercancel', e => { if (e.pointerType === 'touch') return; cancel(); });
+  onTouchInterrupted(el, cancel);
 }
 function bindSetSwipe(root) {
   if (root._setSwipeBound) return; root._setSwipeBound = true;
@@ -838,6 +839,7 @@ function bindSetSwipe(root) {
   root.addEventListener('touchend', onEnd, { passive: true, capture: true });
   root.addEventListener('touchcancel', onCancel, { passive: true, capture: true });
   root.addEventListener('pointercancel', onCancel, { passive: true, capture: true });
+  onTouchInterrupted(root, onCancel);
   root.addEventListener('click', e => {
     if (e.target.closest('.swipe-del')) return;
     if (openEl && !e.target.closest('.swipe-row.open')) closeOpen();
@@ -1063,6 +1065,7 @@ function ensureNumpad() {
     dy0 = null;
     if (dy > 70) closeNumpad();
   }, { passive: true });
+  onTouchInterrupted(padEl, () => { dy0 = null; padEl.style.transform = ''; });
   padEl.addEventListener('click', onNumpadClick);
   rpe.addEventListener('click', onRpeClick);
   document.addEventListener('click', e => {
@@ -1713,6 +1716,40 @@ function bindBannerOpen(ban) {
   };
   ban.addEventListener('touchend', end, { passive: true });
   ban.addEventListener('touchcancel', end, { passive: true });
+  onTouchInterrupted(ban, end);
+}
+
+const touchInterruptHandlers = new Set();
+let touchesDown = 0;
+function onTouchInterrupted(el, cancel) { touchInterruptHandlers.add({ el, cancel }); }
+function cancelInterruptedTouches() {
+  touchesDown = 0;
+  for (const h of touchInterruptHandlers) h.el.isConnected ? h.cancel() : touchInterruptHandlers.delete(h);
+}
+function realignViewport() {
+  if (touchesDown) return;
+  cancelInterruptedTouches();
+  const sheet = $('#activeSheet');
+  if (sheet && !sheet.style.transition && (sheet.style.transform || sheet.style.opacity)) { sheet.style.transform = ''; sheet.style.opacity = ''; }
+  if (document.activeElement && document.activeElement.matches('input:not([readonly]), textarea')) return;
+  if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+  const body = sheet && $('.fbody', sheet); if (!body) return;
+  const max = body.scrollHeight - body.clientHeight; if (max <= 0) return;
+  const top = Math.min(Math.max(body.scrollTop, 0), max);
+  body.scrollTop = top < max ? top + 1 : top - 1;
+  body.scrollTop = top;
+}
+function bindViewportRealign() {
+  let frame = 0;
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; realignViewport(); }); };
+  const countTouches = e => { touchesDown = e.touches.length; };
+  for (const type of ['touchstart', 'touchend', 'touchcancel']) document.addEventListener(type, countTouches, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelInterruptedTouches(); else schedule(); });
+  window.addEventListener('pagehide', cancelInterruptedTouches);
+  window.addEventListener('pageshow', schedule);
+  window.addEventListener('focus', schedule);
+  window.addEventListener('resize', schedule);
+  if (window.visualViewport) { visualViewport.addEventListener('resize', schedule); visualViewport.addEventListener('scroll', schedule); }
 }
 
 (async function boot() {
@@ -1721,6 +1758,7 @@ function bindBannerOpen(ban) {
   go('profile');
   if (S.active) { normalizeActive(); resumeActive(); }
   bindBannerOpen($('#activeBanner'));
+  bindViewportRealign();
   setInterval(tick, 500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
   window.addEventListener('online', () => { if (S.sdsync.token) sdSync(false); });
