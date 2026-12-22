@@ -620,7 +620,7 @@ function openActive() {
   if ($('#activeSheet')) return;
   const el = document.createElement('div'); el.className = 'full'; el.id = 'activeSheet';
   const A = S.active;
-  el.innerHTML = `<div class="fhead"><div class="sheet-handle" aria-hidden="true"><i></i></div><div class="fhead-row"><div class="bold" id="awClock" style="font-variant-numeric:tabular-nums">${fmtClock((Date.now() - A.startTs) / 1000)}</div><button class="pill" style="background:var(--green);color:#fff" data-a="finish">완료</button></div></div>
+  el.innerHTML = `<div class="fhead"><div class="sheet-handle" aria-hidden="true"><i></i></div><div class="fhead-row"><div class="bold" id="awClock" style="font-variant-numeric:tabular-nums">${fmtClock((Date.now() - A.startTs) / 1000)}</div><div class="aw-prog"><div class="aw-bar"><i></i></div><span class="aw-prog-t"></span></div><button class="pill" style="background:var(--green);color:#fff" data-a="finish">완료</button></div></div>
   <div class="fbody">
     <div class="aw-title-row"><input class="aw-name" value="${esc(A.name)}" style="font-size:24px;font-weight:800;border:0;outline:none;padding:6px 0"></div>
     <textarea class="aw-note" placeholder="워크아웃 노트" rows="1" style="width:100%;border:0;outline:none;resize:none;color:var(--sub);font-size:15px">${esc(A.note || '')}</textarea>
@@ -641,6 +641,7 @@ function openActive() {
   bindSetSwipe(el);
   drawActive();
   updateBanner();
+  holdWakeLock();
 }
 function nextOpenSet() { return S.active.exercises.flatMap((e, ei) => e.sets.map((s, si) => ({ s, ei, si }))).find(x => !x.s.done); }
 function resumeActive() {
@@ -754,7 +755,7 @@ function bindSheetDrag(el) {
 function bindSetSwipe(root) {
   if (root._setSwipeBound) return; root._setSwipeBound = true;
   let drag = null, openEl = null;
-  const DELETE_REVEAL_PX = 84;
+  const DELETE_REVEAL_PX = 84, COPY_MAX_PX = 110, COPY_TRIGGER_PX = 60;
   const front = el => el && el.querySelector('.swipe-front');
   const closeOpen = () => {
     if (!openEl) return;
@@ -783,7 +784,7 @@ function bindSetSwipe(root) {
     if (openEl && openEl !== row) closeOpen();
     drag = {
       row, ei: +row.dataset.ei, si: +row.dataset.si, x0: t.clientX, y0: t.clientY, dx: 0, rawDx: 0, mode: 'pending', t0: Date.now(),
-      base: openEl === row ? -DELETE_REVEAL_PX : 0
+      base: openEl === row ? -DELETE_REVEAL_PX : 0, canCopy: openEl !== row && !row.dataset.ws
     };
   };
   const onMove = e => {
@@ -799,17 +800,22 @@ function bindSetSwipe(root) {
     }
     if (drag.mode !== 'swipe') return;
     if (e.cancelable) e.preventDefault();
-    drag.rawDx = Math.min(0, drag.base + dx);
-    drag.dx = Math.max(-DELETE_REVEAL_PX * 1.35, drag.rawDx);
+    drag.rawDx = drag.canCopy ? dx : Math.min(0, drag.base + dx);
+    drag.dx = Math.min(COPY_MAX_PX, Math.max(-DELETE_REVEAL_PX * 1.35, drag.rawDx));
+    drag.row.classList.toggle('copying', drag.dx > 0);
     const f = front(drag.row); if (f) f.style.transform = `translateX(${drag.dx}px)`;
   };
   const settle = (cancelled) => {
     if (!drag) return;
     const { row, ei, si, dx, rawDx, t0, mode } = drag; drag = null;
-    row.classList.remove('swiping');
+    row.classList.remove('swiping', 'copying');
     const f = front(row); if (!f) return;
-    // tiny move on an input = leave focus/tap alone
     if (mode !== 'swipe') return;
+    if (!cancelled && dx >= COPY_TRIGGER_PX) {
+      f.style.transition = ''; f.style.transform = '';
+      copySet(ei, si);
+      return;
+    }
     const dt = Math.max(1, Date.now() - t0), vel = Math.abs(rawDx) / dt;
     f.style.transition = 'transform .22s cubic-bezier(.2,.85,.25,1)';
     const rowW = row.getBoundingClientRect().width;
@@ -850,8 +856,8 @@ function deleteSet(ei, si) {
   const A = S.active; if (!A || !A.exercises[ei]) return;
   const ex = A.exercises[ei]; if (!ex.sets[si]) return;
   const snap = { ei, si, set: { ...ex.sets[si] }, name: ex.name };
-  const rt = A.restTimer;
-  if (!stopRestForSet(ei, si) && rt && rt.ei === ei && rt.si > si) rt.si--;
+  const rt = A.restTimer, stoppedRest = stopRestForSet(ei, si) ? rt : null;
+  if (!stoppedRest && rt && rt.ei === ei && rt.si > si) rt.si--;
   ex.sets.splice(si, 1);
   save('active'); drawExercise(ei);
   toastAction('세트 삭제됨', '실행 취소', () => {
@@ -860,9 +866,20 @@ function deleteSet(ei, si) {
     const at = Math.min(snap.si, ex2.sets.length), rt2 = S.active.restTimer;
     ex2.sets.splice(at, 0, snap.set);
     if (rt2 && rt2.ei === snap.ei && rt2.si >= at) rt2.si++;
+    if (!rt2 && stoppedRest && stoppedRest.end > Date.now()) S.active.restTimer = { ...stoppedRest, ei: snap.ei, si: at };
     if (numPad && numPad.ei === snap.ei && numPad.si >= at) numPad.si++;
     save('active'); drawExercise(snap.ei); toast('삭제 취소됨');
   }, 4000);
+}
+function copySet(ei, si) {
+  const A = S.active, ex = A.exercises[ei], src = ex.sets[si];
+  const copy = { w: src.w, r: src.r, type: src.type, done: false };
+  for (const k of ['rest', 'pw', 'pr', 'rpe']) if (src[k] != null) copy[k] = src[k];
+  ex.sets.splice(si + 1, 0, copy);
+  const rt = A.restTimer;
+  if (rt && rt.ei === ei && rt.si > si) rt.si++;
+  if (numPad && numPad.ei === ei && numPad.si > si) numPad.si++;
+  save('active'); drawExercise(ei); toast('세트 복사됨');
 }
 function normalIndex(sets, si) { let n = 0; for (let i = 0; i <= si; i++) if (sets[i].type !== 'W') n++; return n; }
 function drawActive() {
@@ -882,6 +899,35 @@ function afterActiveDraw() {
   if (next) $(`#activeSheet .swipe-row[data-ei="${next.ei}"][data-si="${next.si}"]`).classList.add('next');
   drawTimer();
   if (numPad) highlightPadField();
+  updateActiveProgress();
+}
+function updateActiveProgress() {
+  const head = $('#activeSheet .aw-prog'); if (!head) return;
+  const sets = S.active.exercises.flatMap(e => e.sets), done = sets.filter(s => s.done);
+  const vol = done.reduce((a, s) => a + (+s.w || 0) * (+s.r || 0), 0);
+  head.querySelector('.aw-bar i').style.width = (sets.length ? done.length / sets.length * 100 : 0) + '%';
+  setText(head.querySelector('.aw-prog-t'), `${done.length}/${sets.length} 세트 · ${fmtVol(vol)}`);
+}
+function livePrKind(ex, si) {
+  const s = ex.sets[si], b = D.best[ex.name];
+  if (!s.done || s.type === 'W' || !(s.w > 0) || !(s.r > 0) || !b || !b.seen) return '';
+  const isRecord = (valueOf, hist) => {
+    const v = valueOf(s);
+    if (!(v > hist + 1e-9)) return false;
+    return ex.sets.every((o, i) => i === si || !o.done || o.type === 'W' || (i < si ? v > valueOf(o) + 1e-9 : v >= valueOf(o) - 1e-9));
+  };
+  if (isRecord(o => e1rm(+o.w, +o.r), b.rm)) return 'rm';
+  if (isRecord(o => +o.w || 0, b.w)) return 'w';
+  return '';
+}
+const PR_BADGE = '<span class="pr-badge">PR</span>';
+function syncPrBadges(ei) {
+  const ex = S.active.exercises[ei];
+  for (const row of $$(`#activeSheet .swipe-row[data-ei="${ei}"]`)) {
+    const btn = row.querySelector('.check'), badge = btn.querySelector('.pr-badge'), on = !!livePrKind(ex, +row.dataset.si);
+    if (on && !badge) btn.insertAdjacentHTML('beforeend', PR_BADGE);
+    else if (!on && badge) badge.remove();
+  }
 }
 function exerciseHtml(e, ei) {
   const lp = lastPerformance(e.name); const u = unitOf(e.name);
@@ -890,13 +936,13 @@ function exerciseHtml(e, ei) {
       ${e.sets.map((s, si) => {
     const p = lp && lp.ex.sets[si];
     const ph = p ? p : (s.pw || s.pr ? { w: s.pw, r: s.pr } : null);
-    return `<div class="swipe-row" data-ei="${ei}" data-si="${si}"><div class="swipe-actions"><button type="button" class="swipe-del" data-a="delset">삭제</button></div>
+    return `<div class="swipe-row" data-ei="${ei}" data-si="${si}"><div class="swipe-copy" aria-hidden="true">복사</div><div class="swipe-actions"><button type="button" class="swipe-del" data-a="delset">삭제</button></div>
         <div class="swipe-front ${s.done ? 'done' : ''}"><div class="swipe-cols">
           <button class="stype ${s.type}" data-a="stype">${s.type === 'n' ? normalIndex(e.sets, si) : s.type}</button>
           <div class="prev">${p ? `<button type="button" class="prev-btn" data-a="useprev">${esc(p.w ? nfmt(toU(p.w, e.name)) + ' × ' + nfmt(p.r) : nfmt(p.r) + '렙')}</button>` : '—'}</div>
           <input readonly inputmode="none" autocomplete="off" data-f="w" data-pad="w" value="${s.w === '' ? '' : nfmt(toU(s.w, e.name))}" placeholder="${ph && ph.w ? nfmt(toU(ph.w, e.name)) : ''}">
           <input readonly inputmode="none" autocomplete="off" data-f="r" data-pad="r" value="${s.r === '' ? '' : nfmt(s.r)}" placeholder="${ph && ph.r ? nfmt(ph.r) : ''}">
-          <button class="check" data-a="check" ${s.rpe ? `title="RPE ${s.rpe}"` : ''}>${ICON.check}${s.rpe ? `<span class="rpe-dot">${s.rpe}</span>` : ''}</button>
+          <button class="check" data-a="check" ${s.rpe ? `title="RPE ${s.rpe}"` : ''}>${ICON.check}${s.rpe ? `<span class="rpe-dot">${s.rpe}</span>` : ''}${livePrKind(e, si) ? PR_BADGE : ''}</button>
         </div></div></div>
         <div class="rest-row ${s.done ? 'past' : ''}" data-rei="${ei}" data-rsi="${si}"><div class="rest-line"><i></i><button type="button" class="rest-time" data-a="restedit">${fmtClock(restSec(e, s))}</button></div></div>`;
   }).join('')}
@@ -946,6 +992,8 @@ function activeClick(e) {
       s.rest = restSec(ex, s);
       const allDone = A.exercises.every(x => x.sets.every(z => z.done));
       if (!allDone) startRest(s.rest, ei, si); else A.restTimer = null;
+      const pr = livePrKind(ex, si);
+      if (pr) toast(`🏆 PR! ${pr === 'rm' ? '1RM ' + fmtRm(e1rm(+s.w, +s.r), ex.name) : fmtW(+s.w, ex.name)}`);
     } else {
       s.done = false;
       stopRestForSet(ei, si);
@@ -955,6 +1003,7 @@ function activeClick(e) {
     tr.querySelector('input[data-f="w"]').value = s.w === '' ? '' : nfmt(toU(s.w, ex.name));
     tr.querySelector('input[data-f="r"]').value = s.r === '' ? '' : nfmt(s.r);
     $(`#activeSheet .rest-row[data-rei="${ei}"][data-rsi="${si}"]`).classList.toggle('past', s.done);
+    syncPrBadges(ei);
     afterActiveDraw(); return;
   }
   if (a === 'stype') { const order = ['n', 'W', 'D', 'F']; const s = ex.sets[si]; s.type = order[(order.indexOf(s.type) + 1) % 4]; save('active'); drawExercise(+tr.dataset.ei); return; }
@@ -967,14 +1016,14 @@ function activeClick(e) {
     const ei = +b.dataset.ei;
     const m = openModal(`<div class="modal-h"><span></span><h2>${esc(ex.name)}</h2><button class="xbtn" data-close>✕</button></div>
      <button class="menu-item" data-m="up">위로 이동</button><button class="menu-item" data-m="down">아래로 이동</button>
-     <button class="menu-item" data-m="replace">운동 교체</button><button class="menu-item danger" data-m="remove">운동 삭제</button>`, { bottom: true, nested: true });
+     <button class="menu-item" data-m="replace">종목 교체</button><button class="menu-item danger" data-m="remove">운동 삭제</button>`, { bottom: true, nested: true });
     m.addEventListener('click', ev => {
       const k = ev.target.closest('[data-m]'); if (!k) return; const op = k.dataset.m;
       const rt = A.restTimer, restEx = rt && A.exercises[rt.ei];
       if (op === 'up' && ei > 0) [A.exercises[ei - 1], A.exercises[ei]] = [A.exercises[ei], A.exercises[ei - 1]];
       if (op === 'down' && ei < A.exercises.length - 1) [A.exercises[ei + 1], A.exercises[ei]] = [A.exercises[ei], A.exercises[ei + 1]];
       if (op === 'remove') A.exercises.splice(ei, 1);
-      if (op === 'replace') { closeTopModal(); pickExercise(n => { if (n[0]) { ex.name = n[0]; save('active'); drawActive(); } }, true); return; }
+      if (op === 'replace') { closeTopModal(); pickExercise(([name]) => swapExercise(ex, name), true); return; }
       if (restEx) { const i = A.exercises.indexOf(restEx); if (i >= 0) rt.ei = i; else { delete rt.ei; delete rt.si; } }
       save('active'); closeTopModal(); drawActive();
     });
@@ -991,6 +1040,7 @@ function activeClick(e) {
     const iw = row && row.querySelector('[data-f=w]'), ir = row && row.querySelector('[data-f=r]');
     if (iw) iw.value = nfmt(toU(s.w, ex.name));
     if (ir) ir.value = nfmt(s.r);
+    syncPrBadges(+tr.dataset.ei); updateActiveProgress();
     b.classList.add('flash'); setTimeout(() => b.classList.remove('flash'), 220);
     return;
   }
@@ -999,6 +1049,16 @@ function activeClick(e) {
   if (a === 'rt-minus') { if (rt) { rt.end -= 15000; rt.total = Math.max(1, rt.total - 15); save('active'); } drawTimer(); return; }
   if (a === 'rt-plus') { if (rt) { rt.end += 15000; rt.total += 15; save('active'); } drawTimer(); return; }
   if (a === 'rt-skip') { A.restTimer = null; save('active'); drawTimer(); updateBanner(); return; }
+}
+function swapExercise(ex, name) {
+  if (ex.name === name) return;
+  ex.name = name;
+  const lp = lastPerformance(name);
+  ex.sets.forEach((s, i) => {
+    const p = lp && lp.ex.sets[i];
+    if (p) { s.pw = p.w || 0; s.pr = p.r || 0; } else { delete s.pw; delete s.pr; }
+  });
+  save('active'); drawActive();
 }
 function lastRestOf(name) { const h = D.exHist[name] || []; for (let i = h.length - 1; i >= 0; i--) if (h[i].ex.rest > 0) return h[i].ex.rest; return 0; }
 function restSec(ex, s) { return s.rest || ex.rest || lastRestOf(ex.name) || (S.settings.exRest || {})[ex.name] || S.settings.rest; }
@@ -1194,6 +1254,7 @@ function commitPad() {
     const t = Math.min(3600, digitsToSec(numPad.text));
     if (t >= 5) applyRest(numPad.ei, numPad.si, t, false);
   }
+  if (numPad.mode !== 'time') { syncPrBadges(numPad.ei); updateActiveProgress(); }
   save('active');
 }
 function onNumpadClick(e) {
@@ -1282,6 +1343,24 @@ function onRpeClick(e) {
 function closeActive() {
   closeNumpad();
   const el = $('#activeSheet'); if (el) el.remove(); updateBanner();
+  releaseWakeLock();
+}
+const wake = { wanted: false, pending: false, lock: null };
+function holdWakeLock() {
+  wake.wanted = true;
+  if (wake.lock || wake.pending || !('wakeLock' in navigator)) return;
+  wake.pending = true;
+  Promise.resolve().then(() => navigator.wakeLock.request('screen')).then(lock => {
+    wake.pending = false;
+    if (!wake.wanted) { lock.release().catch(() => {}); return; }
+    wake.lock = lock;
+    lock.addEventListener('release', () => { if (wake.lock === lock) wake.lock = null; });
+  }, () => { wake.pending = false; });
+}
+function releaseWakeLock() {
+  wake.wanted = false;
+  const lock = wake.lock; wake.lock = null;
+  if (lock) lock.release().catch(() => {});
 }
 
 function startRest(sec, ei, si) {
@@ -1338,16 +1417,28 @@ function updateBanner() {
   b.innerHTML = `<span>🏋️ ${esc(S.active.name)}</span><span class="t">${S.active.restTimer ? '휴식 ' + fmtClock(Math.ceil((S.active.restTimer.end - Date.now()) / 1000)) : fmtClock((Date.now() - S.active.startTs) / 1000)}</span>`;
   if (b.hidden) { b.hidden = false; $('#view').style.bottom = `calc(var(--tabh) + 46px)`; }
 }
-function finishWorkout() {
-  const A = S.active;
+function workoutToSave(A) {
   const anyDone = A.exercises.some(e => e.sets.some(s => s.done));
-  if (!anyDone) { if (!confirm('완료 체크된 세트가 없어요. 입력한 세트를 모두 저장할까요?')) return; }
-  else if (!confirm('워크아웃을 완료할까요? (체크 안 된 세트는 제외)')) return;
   const w = { id: A.id, name: (A.name || '워크아웃').trim(), start: isoLocal(new Date(A.startTs)), duration: Math.round((Date.now() - A.startTs) / 1000), note: A.note || '', exercises: [] };
   for (const e of A.exercises) {
     const sets = e.sets.filter(s => anyDone ? s.done : (s.w !== '' || s.r !== '')).map(s => { const o = { w: +s.w || 0, r: +s.r || 0, type: s.type || 'n' }; if (s.rpe) o.rpe = s.rpe; return o; });
     if (sets.length) w.exercises.push({ name: e.name, sets, rest: e.rest });
   }
+  return w;
+}
+function finishWorkout() {
+  const A = S.active, sets = A.exercises.flatMap(e => e.sets), done = sets.filter(s => s.done).length;
+  const w = workoutToSave(A), vol = w.exercises.reduce((a, e) => a + e.sets.reduce((b, s) => b + s.w * s.r, 0), 0);
+  const warn = !done ? '완료 체크된 세트가 없어요. 입력한 세트를 모두 저장해요' : done < sets.length ? `체크 안 된 세트 ${sets.length - done}개는 제외돼요` : '';
+  const m = openModal(`<div class="finish-confirm"><h2>워크아웃을 완료할까요?</h2>
+    <div class="fc-sets">완료 세트 ${done}/${sets.length}</div>
+    ${warn ? `<div class="fc-warn">${warn}</div>` : ''}
+    <div class="stat-row"><span>${ICON.clock}${fmtDur(w.duration)}</span><span>${ICON.weight}${fmtVol(vol)}</span></div>
+    <div class="fc-btns"><button class="btn gray" data-close>계속 운동</button><button class="btn green" data-fin="save">완료하고 저장</button></div></div>`, { nested: true });
+  m.querySelector('[data-fin=save]').addEventListener('click', () => { closeTopModal(); saveFinishedWorkout(); });
+}
+function saveFinishedWorkout() {
+  const A = S.active, w = workoutToSave(A);
   if (!w.exercises.length) { toast('저장할 세트가 없어요'); return; }
   S.workouts.push(w);
   if (A.tplId) { const t = S.templates.find(x => x.id === A.tplId); if (t) { t.lastUsed = w.start; save('templates'); } }
@@ -1720,7 +1811,7 @@ function bindViewportRealign() {
   bindBannerOpen($('#activeBanner'));
   bindViewportRealign();
   setInterval(tick, 500);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); if ($('#activeSheet')) holdWakeLock(); if (S.sdsync.token && Date.now() - (S.sdsync.tried || 0) > 60000) sdSync(false); } });
   window.addEventListener('online', () => { if (S.sdsync.token) sdSync(false); });
   if (S.sdsync.token) { sdSync(false); loadNext(); }
   scheduleBackup();

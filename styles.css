@@ -200,3 +200,20 @@ body:has(#numpad.on) #toast{bottom:auto;top:calc(var(--sat) + 64px)}
 .next-card .next-ex{font-size:14px;line-height:1.4;padding:3px 0;overflow-wrap:anywhere}
 .next-card .btn{margin-top:12px}
 .card.offscreen{content-visibility:auto;contain-intrinsic-size:auto 136px}
+.btn.green{background:var(--green);color:#fff}
+.aw-prog{flex:1;min-width:0;height:28px;display:flex;flex-direction:column;justify-content:center;gap:3px}
+.aw-bar{height:4px;border-radius:99px;background:var(--gray);overflow:hidden}
+.aw-bar i{display:block;height:100%;width:0;background:var(--green)}
+.aw-prog-t{display:block;height:14px;line-height:14px;font-size:12px;font-weight:600;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.pr-badge{position:absolute;top:-2px;left:-3px;font-size:8px;font-weight:800;line-height:12px;padding:0 3px;border-radius:6px;background:#FF9F0A;color:#fff;pointer-events:none}
+.swipe-copy{position:absolute;top:0;left:0;bottom:0;width:110px;display:flex;align-items:center;padding-left:18px;background:#0A84FF;color:#fff;font-weight:800;font-size:15px;opacity:0;pointer-events:none;z-index:0}
+.swipe-row.copying .swipe-copy{opacity:1}
+.swipe-row.copying .swipe-actions{opacity:0}
+.finish-confirm{text-align:center;padding:6px 0 0}
+.finish-confirm h2{margin:4px 0 10px;font-size:19px}
+.finish-confirm .fc-sets{font-weight:700;font-size:16px}
+.finish-confirm .fc-warn{margin-top:6px;color:#B25000;font-size:14px}
+.finish-confirm .stat-row{justify-content:center}
+.finish-confirm .stat-row span{flex:0 1 auto}
+.fc-btns{display:flex;gap:10px;margin-top:8px}
+.fc-btns .btn{flex:1}
